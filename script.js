@@ -231,10 +231,11 @@ function fillAnswer(row, answer, content, { animate = true, followups = null } =
 
 function thinking(answer) {
   answer.innerHTML = `<div class="thinking" role="status"><span class="dots" aria-hidden="true"><i></i><i></i><i></i></span><span>Thinking</span></div>`;
+  const waking = statusEl.dataset.state !== "online";
   const note = setTimeout(() => {
     const t = answer.querySelector(".thinking");
-    if (t) t.insertAdjacentHTML("beforeend", `<span class="note">The assistant was asleep and is waking up. The first reply can take up to a minute.</span>`);
-  }, 7000);
+    if (t) t.insertAdjacentHTML("beforeend", `<span class="note">${waking ? "Starting up. The first reply can take up to a minute." : "Still working on it."}</span>`);
+  }, waking ? 4000 : 15000);
   return () => clearTimeout(note);
 }
 
