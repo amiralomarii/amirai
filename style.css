@@ -167,3 +167,5 @@ html.is-embedded .fineprint { display: none; }
 @media (max-height: 520px) { .welcome h2 { margin-top: 12px; font-size: 20px; } .welcome p { display: none; } .fineprint { display: none; } }
 
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } .thread { scroll-behavior: auto; } }
+.prose.is-streaming > :last-child::after { content: ""; display: inline-block; width: 7px; height: 7px; margin-left: 6px; border-radius: 50%; background: currentColor; opacity: .55; vertical-align: middle; animation: pulse 1s ease-in-out infinite; }
+@keyframes pulse { 50% { opacity: .15; transform: scale(.8); } }

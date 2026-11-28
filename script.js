@@ -292,26 +292,47 @@ async function sendMessage(text = null, display = null, { retry = false } = {}) 
   try {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT);
-    const res = await fetch(CHAT_ENDPOINT, {
+    const streaming = serverVersion >= 9;
+    const res = await fetch(streaming ? `${API_BASE}/chat/stream` : CHAT_ENDPOINT, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ messages: requestMessages() }),
       signal: controller.signal,
     });
+    if (!res.ok) {
+      clearTimeout(timer);
+      const data = await res.json().catch(() => ({}));
+      throw new Error(data.error || "The assistant could not respond.");
+    }
+
+    let reply = "";
+    if (streaming && res.body) {
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      const live = startLive(row, answer, stopNote);
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        reply += decoder.decode(value, { stream: true });
+        live.update(reply);
+      }
+      live.stop();
+    } else {
+      const data = await res.json().catch(() => ({}));
+      reply = data?.choices?.[0]?.message?.content || "";
+    }
     clearTimeout(timer);
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(data.error || "The assistant could not respond.");
-    const reply = data?.choices?.[0]?.message?.content?.trim();
+    reply = reply.trim();
     if (!reply) throw new Error("No reply came back.");
 
     const { body, followups } = splitFollowups(reply);
     stopNote();
-    fillAnswer(row, answer, body, { followups });
+    fillAnswer(row, answer, body, { followups, animate: !streaming });
     messageHistory.push({ role: "assistant", content: body, followups });
     trimHistory();
     persistMemory();
     setStatus("online", "Online");
-    scrollToAnswer(row);
+    if (!streaming) scrollToAnswer(row);
   } catch (error) {
     stopNote();
     const msg = error.name === "AbortError" ? "It took too long to answer. Please try again." : error.message || "Please try again in a moment.";
@@ -322,6 +343,34 @@ async function sendMessage(text = null, display = null, { retry = false } = {}) 
     setBusy(false);
     focusInputIfDesktop();
   }
+}
+
+// Shows the answer as it is being written. Re-renders at most once per frame.
+function startLive(row, answer, stopNote) {
+  let prose = null, pending = null, frame = 0, follow = true;
+  const onScroll = () => { follow = chatBox.scrollHeight - chatBox.scrollTop - chatBox.clientHeight < 80; };
+  chatBox.addEventListener("scroll", onScroll, { passive: true });
+  const paint = () => {
+    frame = 0;
+    if (pending == null) return;
+    if (!prose) {
+      stopNote();
+      answer.innerHTML = "";
+      prose = document.createElement("div");
+      prose.className = "prose is-streaming";
+      prose.dir = "auto";
+      answer.appendChild(prose);
+    }
+    const visible = pending.replace(/<<[\s\S]*$/, "").replace(/<$/, "");
+    prose.innerHTML = renderMarkdown(visible);
+    const tall = row.offsetHeight > chatBox.clientHeight * 0.7;
+    if (follow && !tall) chatBox.scrollTop = chatBox.scrollHeight;
+    pending = null;
+  };
+  return {
+    update(text) { pending = text; if (!frame) frame = requestAnimationFrame(paint); },
+    stop() { if (frame) cancelAnimationFrame(frame); paint(); chatBox.removeEventListener("scroll", onScroll); },
+  };
 }
 
 /* ---------- Memory ---------- */
