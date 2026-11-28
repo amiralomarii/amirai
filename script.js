@@ -202,6 +202,7 @@ function fillAnswer(row, answer, content, { animate = true, followups = null } =
   prose.dir = "auto";
   prose.innerHTML = renderMarkdown(content);
   if (/[؀-ۿ]/.test(content.slice(0, 200))) prose.dir = "rtl";
+  if (prose.dir === "rtl") answer.dir = "rtl"; else answer.removeAttribute("dir");
   if (animate) [...prose.children].forEach((el, i) => { el.classList.add("reveal"); el.style.animationDelay = `${Math.min(i * 70, 560)}ms`; });
   answer.innerHTML = "";
   answer.appendChild(prose);
