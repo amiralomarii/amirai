@@ -179,13 +179,10 @@ html.is-embedded .fineprint { display: none; }
 .lead-head span { display: block; margin-top: 2px; font-size: 13px; color: var(--mute); }
 .lead-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .lead-wide { grid-column: 1 / -1; }
-.lead input, .lead select, .lead textarea { width: 100%; min-width: 0; box-sizing: border-box; padding: 10px 12px; border-radius: 11px; border: 1px solid var(--line-2); background: rgba(0, 0, 0, .25); color: var(--ink); font: inherit; font-size: 14.5px; transition: border-color .2s; }
-.lead select { appearance: none; -webkit-appearance: none; padding-right: 32px; background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%238d929a' stroke-width='2.4' stroke-linecap='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E"); background-repeat: no-repeat; background-position: right 12px center; cursor: pointer; }
-.lead select:invalid, .lead select option[value=""] { color: var(--mute); }
-.lead option { background: #141519; color: var(--ink); }
+.lead input, .lead textarea, .pick-btn { width: 100%; min-width: 0; box-sizing: border-box; padding: 10px 12px; border-radius: 11px; border: 1px solid var(--line-2); background: rgba(0, 0, 0, .25); color: var(--ink); font: inherit; font-size: 14.5px; transition: border-color .2s; }
 .lead textarea { resize: vertical; min-height: 76px; line-height: 1.5; }
 .lead input::placeholder, .lead textarea::placeholder { color: #6f747c; }
-.lead input:focus, .lead select:focus, .lead textarea:focus { outline: none; border-color: rgba(255, 255, 255, .45); }
+.lead input:focus, .lead textarea:focus, .pick-btn:focus-visible, .pick.open .pick-btn { outline: none; border-color: rgba(255, 255, 255, .45); }
 .lead-hp { position: absolute !important; left: -9999px; width: 1px; height: 1px; opacity: 0; }
 .lead-actions { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 .lead-error { margin: 0; font-size: 13px; color: #ffb4a8; }
@@ -198,3 +195,24 @@ html.is-embedded .fineprint { display: none; }
 .lead-done > div > span { display: block; margin-top: 2px; font-size: 13.5px; color: var(--mute); }
 @media (max-width: 420px) { .lead { padding: 14px; } .lead-grid { gap: 7px; } }
 .welcome h2 { margin-top: 0; }
+
+/* Keep browser autofill dark instead of light blue. */
+.lead input:-webkit-autofill, .lead input:-webkit-autofill:hover, .lead input:-webkit-autofill:focus { -webkit-text-fill-color: var(--ink); -webkit-box-shadow: 0 0 0 40px #15161a inset; box-shadow: 0 0 0 40px #15161a inset; caret-color: var(--ink); transition: background-color 9999s; }
+
+/* Dropdowns in the form */
+.pick { position: relative; min-width: 0; }
+.pick-btn { display: flex; align-items: center; justify-content: space-between; gap: 10px; text-align: left; cursor: pointer; }
+.pick-val { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #6f747c; }
+.pick.has-value .pick-val { color: var(--ink); }
+.pick-chev { flex: none; color: var(--mute); transition: transform .25s var(--ease); }
+.pick.open .pick-chev { transform: rotate(180deg); }
+.pick-menu { position: absolute; z-index: 20; left: 0; right: 0; top: calc(100% + 6px); margin: 0; padding: 6px; list-style: none; border-radius: 14px; border: 1px solid var(--line-2); background: #16171b; box-shadow: 0 18px 40px rgba(0, 0, 0, .45); animation: pickIn .18s var(--ease) both; }
+.pick.up .pick-menu { top: auto; bottom: calc(100% + 6px); }
+.pick-menu li { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 9px 10px; border-radius: 9px; font-size: 14.5px; color: #d6d8dc; cursor: pointer; outline: none; }
+.pick-menu li:hover, .pick-menu li:focus { background: rgba(255, 255, 255, .07); color: var(--ink); }
+.pick-menu li svg { opacity: 0; color: var(--ink); }
+.pick-menu li[aria-selected="true"] { color: var(--ink); }
+.pick-menu li[aria-selected="true"] svg { opacity: 1; }
+@keyframes pickIn { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; transform: none; } }
+.pick.up .pick-menu { animation-name: pickInUp; }
+@keyframes pickInUp { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }

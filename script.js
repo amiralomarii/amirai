@@ -400,6 +400,57 @@ function revealForm(form) {
   });
 }
 
+/* A small, clean dropdown that matches the chat (used instead of the browser's own select). */
+function picker(el, list, value) {
+  const id = `pick-${Math.random().toString(36).slice(2, 8)}`;
+  el.innerHTML = `<input type="hidden" name="${el.dataset.name}">
+    <button type="button" class="pick-btn" aria-haspopup="listbox" aria-expanded="false" aria-controls="${id}"><span class="pick-val"></span><svg class="pick-chev" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></button>
+    <ul class="pick-menu" id="${id}" role="listbox" hidden>${list.map((v) => `<li role="option" tabindex="-1" data-v="${escapeHtml(v)}"><span>${escapeHtml(v)}</span><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></li>`).join("")}</ul>`;
+  const input = el.querySelector("input"), btn = el.querySelector(".pick-btn"), val = el.querySelector(".pick-val"), menu = el.querySelector(".pick-menu");
+  const items = [...menu.querySelectorAll("li")];
+  const set = (v) => {
+    input.value = v;
+    val.textContent = v || el.dataset.placeholder;
+    el.classList.toggle("has-value", !!v);
+    items.forEach((li) => li.setAttribute("aria-selected", String(li.dataset.v === v)));
+  };
+  const close = (focus = true) => {
+    menu.hidden = true;
+    el.classList.remove("open", "up");
+    btn.setAttribute("aria-expanded", "false");
+    document.removeEventListener("pointerdown", outside, true);
+    if (focus) btn.focus();
+  };
+  const outside = (e) => { if (!el.contains(e.target)) close(false); };
+  const open = () => {
+    document.querySelectorAll(".pick.open").forEach((p) => p !== el && p.querySelector(".pick-menu")?.setAttribute("hidden", ""));
+    menu.hidden = false;
+    el.classList.add("open");
+    btn.setAttribute("aria-expanded", "true");
+    // Open upwards if there is not enough room below inside the chat.
+    const box = chatBox.getBoundingClientRect(), r = btn.getBoundingClientRect();
+    if (box.bottom - r.bottom < menu.offsetHeight + 12 && r.top - box.top > menu.offsetHeight + 12) el.classList.add("up");
+    else {
+      const over = r.bottom + menu.offsetHeight + 12 - box.bottom;
+      if (over > 0) chatBox.scrollBy({ top: over, behavior: "smooth" });
+    }
+    (items.find((li) => li.dataset.v === input.value) || items[0]).focus();
+    document.addEventListener("pointerdown", outside, true);
+  };
+  btn.addEventListener("click", () => (menu.hidden ? open() : close()));
+  btn.addEventListener("keydown", (e) => { if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); open(); } });
+  items.forEach((li, i) => {
+    li.addEventListener("click", () => { set(li.dataset.v); close(); });
+    li.addEventListener("keydown", (e) => {
+      if (e.key === "ArrowDown") { e.preventDefault(); items[Math.min(i + 1, items.length - 1)].focus(); }
+      else if (e.key === "ArrowUp") { e.preventDefault(); items[Math.max(i - 1, 0)].focus(); }
+      else if (e.key === "Enter" || e.key === " ") { e.preventDefault(); set(li.dataset.v); close(); }
+      else if (e.key === "Escape" || e.key === "Tab") { close(e.key === "Escape"); }
+    });
+  });
+  set(value);
+}
+
 /* ---------- Contact forms inside the chat ----------
    Same forms as alomaritech.xyz, sent to the same place, so the team gets them by email. */
 function leadForm(action) {
@@ -408,15 +459,14 @@ function leadForm(action) {
   const card = document.createElement("form");
   card.className = "lead";
   card.noValidate = true;
-  const options = (list, picked, empty) => `<option value="">${empty}</option>${list.map((v) => `<option${v === picked ? " selected" : ""}>${escapeHtml(v)}</option>`).join("")}`;
   card.innerHTML = `
     <div class="lead-head"><strong>${isProject ? "Start a project" : "Send a message"}</strong><span>Goes straight to the Alomari Tech team. They reply by email.</span></div>
     <div class="lead-grid">
       <input name="fullName" autocomplete="name" maxlength="120" placeholder="Your name" aria-label="Your name">
       <input name="email" type="email" autocomplete="email" inputmode="email" maxlength="254" placeholder="Email" aria-label="Email">
       ${isProject ? `<input name="company" autocomplete="organization" maxlength="160" placeholder="Company" aria-label="Company (optional)">
-      <select name="timeline" required aria-label="When would you like to start?">${options(TIMELINE, "", "When to start?")}</select>
-      <select name="focus" class="lead-wide" required aria-label="Focus">${options(FOCUS, action.focus, "Focus")}</select>` : ""}
+      <div class="pick" data-name="timeline" data-placeholder="When to start"></div>
+      <div class="pick lead-wide" data-name="focus" data-placeholder="What do you need help with?"></div>` : ""}
       <textarea name="summary" class="lead-wide" rows="3" maxlength="5000" dir="auto" aria-label="${isProject ? "About the project" : "Message"}" placeholder="${isProject ? "What should it do, and where does time get lost today?" : "How can the team help?"}"></textarea>
     </div>
     <input class="lead-hp" name="website" tabindex="-1" autocomplete="off" aria-hidden="true">
@@ -425,10 +475,15 @@ function leadForm(action) {
       <p class="lead-error" role="alert" hidden></p>
     </div>`;
   card.querySelector("textarea").value = action.summary || "";
+  card.querySelectorAll(".pick").forEach((el) => {
+    const name = el.dataset.name;
+    picker(el, name === "focus" ? FOCUS : TIMELINE, name === "focus" ? action.focus || "" : "");
+  });
 
   const err = card.querySelector(".lead-error");
   const btn = card.querySelector(".lead-send");
   const label = btn.textContent;
+  card.addEventListener("input", () => { err.hidden = true; });
   const fail = (msg, field) => { err.textContent = msg; err.hidden = false; if (field) card.querySelector(`[name="${field}"]`)?.focus(); };
   card.addEventListener("submit", async (e) => {
     e.preventDefault();
