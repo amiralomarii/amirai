@@ -535,7 +535,7 @@ function storyCards(slugs) {
     const fmt = (d) => { try { return new Date(`${d}T12:00:00Z`).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" }); } catch { return d; } };
     wrap.innerHTML = `<p class="stories-head">From The Signal</p><div class="stories-row">${picked.map((i) => `
       <a class="story" href="${escapeHtml(i.url)}" target="_blank" rel="noopener">
-        <span class="story-img"><img src="${escapeHtml(i.cover)}" alt="" loading="lazy" decoding="async"></span>
+        <span class="story-img"><img src="${escapeHtml(i.cover)}" srcset="${escapeHtml(i.cover)} 960w, ${escapeHtml(i.cover.replace(/-sm\.webp$/, "-1600.webp"))} 1600w, ${escapeHtml(i.cover.replace(/-sm\.webp$/, ".webp"))} 2400w" sizes="(max-width: 520px) 80vw, 320px" alt="" loading="lazy" decoding="async"></span>
         <span class="story-text"><strong>${escapeHtml(i.title)}</strong><small>${escapeHtml(fmt(i.date))}</small></span>
       </a>`).join("")}</div>`;
     wrap.querySelectorAll("img").forEach((img) => img.addEventListener("error", () => img.closest(".story-img")?.classList.add("no-img")));
@@ -735,6 +735,8 @@ const voice = (() => {
   const bar = document.getElementById("rec");
   const wave = document.getElementById("rec-wave");
   const time = document.getElementById("rec-time");
+  const live = document.getElementById("rec-live");
+  const Speech = window.SpeechRecognition || window.webkitSpeechRecognition;
   const status = document.getElementById("composer-status");
   const MAX_SECONDS = 180;
   if (!mic || !bar || !navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) return { update() {} };
@@ -742,6 +744,7 @@ const voice = (() => {
   const allowed = document.featurePolicy?.allowsFeature ? document.featurePolicy.allowsFeature("microphone") : !embedded;
 
   let stream = null, recorder = null, chunks = [], ctx = null, analyser = null, raf = 0, started = 0, timer = 0, busy = false;
+  let preview = null, previewText = "", previewFinal = "", level = 0, lastBar = 0;
   const original = status.innerHTML;
   const note = (msg) => {
     status.textContent = msg;
@@ -758,14 +761,19 @@ const voice = (() => {
     c.clearRect(0, 0, w, h);
     const data = new Uint8Array(analyser.fftSize);
     analyser.getByteTimeDomainData(data);
-    let peak = 0;
-    for (let i = 0; i < data.length; i += 1) peak = Math.max(peak, Math.abs(data[i] - 128) / 128);
-    draw.levels = (draw.levels || []).concat(Math.min(1, peak * 2.6)).slice(-Math.floor(w / 4));
+    let sum = 0;
+    for (let i = 0; i < data.length; i += 1) { const d = (data[i] - 128) / 128; sum += d * d; }
+    const rms = Math.min(1, Math.sqrt(sum / data.length) * 4.2);
+    level += (rms - level) * 0.25;
+    const now = performance.now();
+    if (now - lastBar > 90) { lastBar = now; draw.levels = (draw.levels || []).concat(level).slice(-Math.floor(w / 5)); }
     c.fillStyle = "#eceef0";
-    draw.levels.forEach((v, i) => {
-      const x = w - (draw.levels.length - i) * 4, bh = Math.max(2, v * (h - 4));
-      c.globalAlpha = 0.35 + v * 0.65;
-      c.fillRect(x, (h - bh) / 2, 2, bh);
+    (draw.levels || []).forEach((v, i) => {
+      const x = w - ((draw.levels.length - i) * 5) + 1, bh = Math.max(2, v * (h - 4));
+      c.globalAlpha = 0.3 + v * 0.7;
+      c.beginPath();
+      if (c.roundRect) c.roundRect(x, (h - bh) / 2, 2.5, bh, 1.25); else c.rect(x, (h - bh) / 2, 2.5, bh);
+      c.fill();
     });
     c.globalAlpha = 1;
     const secs = Math.floor((performance.now() - started) / 1000);
@@ -774,7 +782,42 @@ const voice = (() => {
     raf = requestAnimationFrame(draw);
   };
 
+  // Live words while speaking (a quick preview; the accurate text comes when you finish).
+  const startPreview = () => {
+    previewText = ""; previewFinal = ""; live.textContent = "";
+    bar.classList.toggle("has-live", !!Speech);
+    if (!Speech) return;
+    const lastUser = [...messageHistory].reverse().find((m) => m.role === "user" && !m.display);
+    const arabic = /[\u0600-\u06FF]/.test(input.value || lastUser?.content || "") || (navigator.language || "").startsWith("ar");
+    const run = () => {
+      if (!recorder) return;
+      try {
+        preview = new Speech();
+        preview.lang = arabic ? "ar-JO" : (navigator.language || "en-US");
+        preview.continuous = true;
+        preview.interimResults = true;
+        preview.onresult = (e) => {
+          let interim = "";
+          for (let i = e.resultIndex; i < e.results.length; i += 1) {
+            if (e.results[i].isFinal) previewFinal += `${e.results[i][0].transcript} `;
+            else interim += e.results[i][0].transcript;
+          }
+          previewText = (previewFinal + interim).trim();
+          live.textContent = previewText;
+          live.scrollLeft = live.dir === "rtl" ? -live.scrollWidth : live.scrollWidth;
+        };
+        preview.onerror = () => {};
+        preview.onend = () => { if (recorder) setTimeout(run, 120); }; // keep listening through pauses
+        preview.start();
+      } catch { /* preview is optional */ }
+    };
+    run();
+  };
+  const stopPreview = () => { const p = preview; preview = null; if (p) { p.onend = null; try { p.abort(); } catch { /* done */ } } };
+
   const cleanup = () => {
+    stopPreview();
+    bar.classList.remove("has-live");
     cancelAnimationFrame(raf);
     clearTimeout(timer);
     stream?.getTracks().forEach((t) => t.stop());
@@ -805,6 +848,7 @@ const voice = (() => {
     composer.classList.add("is-recording");
     bar.hidden = false;
     raf = requestAnimationFrame(draw);
+    startPreview();
   }
 
   function cancel() {
@@ -827,32 +871,51 @@ const voice = (() => {
 
   async function transcribe(blob) {
     const seconds = (performance.now() - started) / 1000;
+    const quick = previewText;
     cleanup();
     if (seconds < 0.6 || blob.size < 1200) { note("That was too short. Hold on a little longer and try again."); return; }
     busy = true;
     composer.classList.add("is-transcribing");
-    const before = input.value;
-    input.value = "";
-    input.placeholder = "Turning your voice into text";
-    input.disabled = true;
+    const before = input.value.trim();
+    const join = (t) => (before ? `${before} ${t}` : t);
+    // Show the quick preview straight away, then replace it with the accurate text as it arrives.
+    input.value = quick ? join(quick) : before;
+    input.placeholder = "Writing it out";
+    input.readOnly = true;
+    autoGrow();
     try {
       const wav = await toWav(blob);
-      const res = await fetch(`${API_BASE}/transcribe`, {
+      const res = await fetch(`${API_BASE}/transcribe${serverVersion >= 16 ? "?stream=1" : ""}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ audio: wav }),
       });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok || !data.ok) throw new Error(data.error || "Couldn't catch that. Please try again.");
-      const text = String(data.text || "").trim();
-      input.value = before.trim() ? `${before.trim()} ${text}` : text;
-      if (!text) note("I couldn't hear any words. Please try again.");
+      let text = "";
+      if ((res.headers.get("content-type") || "").includes("text/plain") && res.body) {
+        const reader = res.body.getReader(), dec = new TextDecoder();
+        let first = true;
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          text += dec.decode(value, { stream: true });
+          const shown = text.replace(/^\s*["“]/, "");
+          if (first && shown.trim()) { first = false; composer.classList.remove("is-transcribing"); }
+          if (!first) { input.value = join(shown); autoGrow(); }
+        }
+      } else {
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data.ok) throw new Error(data.error || "Couldn't catch that. Please try again.");
+        text = data.text || "";
+      }
+      text = text.replace(/^\s*["“]|["”]\s*$/g, "").trim();
+      if (text) input.value = join(text);
+      else if (!quick) note("I couldn't hear any words. Please try again.");
     } catch (error) {
-      input.value = before;
-      note(error.message || "Couldn't catch that. Please try again.");
+      input.value = quick ? join(quick) : before;
+      note(quick ? "Kept the quick version. Check it before sending." : error.message || "Couldn't catch that. Please try again.");
     } finally {
       busy = false;
-      input.disabled = false;
+      input.readOnly = false;
       input.placeholder = "Ask about Amir or Alomari Tech";
       composer.classList.remove("is-transcribing");
       autoGrow();

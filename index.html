@@ -16,7 +16,7 @@
       // Inside the website (iframe or ?embed=1) the chat drops its outer frame and matches the page.
       if (window.self !== window.top || /[?&]embed=1/.test(location.search)) document.documentElement.classList.add("is-embedded");
     </script>
-    <link rel="stylesheet" href="style.css?v=17" />
+    <link rel="stylesheet" href="style.css?v=19" />
   </head>
   <body>
     <main id="app-shell" class="app" aria-label="Amir AI assistant">
@@ -42,6 +42,7 @@
           <div class="rec" id="rec" hidden>
             <button type="button" class="rec-cancel" id="rec-cancel" aria-label="Cancel recording"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
             <canvas class="rec-wave" id="rec-wave" aria-hidden="true"></canvas>
+            <span class="rec-live" id="rec-live" dir="auto" aria-live="polite"></span>
             <span class="rec-time" id="rec-time">0:00</span>
             <button type="button" class="rec-done" id="rec-done" aria-label="Finish and turn into text"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></button>
           </div>
@@ -70,6 +71,6 @@
       </div>
     </template>
 
-    <script defer src="script.js?v=17"></script>
+    <script defer src="script.js?v=19"></script>
   </body>
 </html>

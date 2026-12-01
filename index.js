@@ -14,7 +14,7 @@ const OPENROUTER_MODEL = process.env.OPENROUTER_MODEL || "google/gemini-3.7-flas
 const OPENROUTER_FALLBACK_MODEL =
   process.env.OPENROUTER_FALLBACK_MODEL || "qwen/qwen3.7-flash";
 
-const APP_VERSION = 15;
+const APP_VERSION = 16;
 const MAX_HISTORY_MESSAGES = 30;
 const MAX_MESSAGE_CHARS = 6000;
 const MAX_REQUESTS_PER_WINDOW = 40;
@@ -498,22 +498,64 @@ app.post("/transcribe", bodyParser.json({ limit: "6mb" }), async (req, res) => {
   const audio = typeof req.body?.audio === "string" ? req.body.audio : "";
   if (!audio || audio.length < 2000 || !/^[A-Za-z0-9+/=]+$/.test(audio.slice(0, 200))) return res.status(400).json({ ok: false, error: "No recording came through." });
 
+  const stream = req.query.stream === "1";
   for (const model of TRANSCRIBE_MODELS) {
+    const body = {
+      model,
+      messages: [{ role: "user", content: [
+        { type: "text", text: TRANSCRIBE_PROMPT },
+        { type: "input_audio", input_audio: { data: audio, format: "wav" } },
+      ] }],
+      temperature: 0,
+      max_tokens: 1200,
+      reasoning: { effort: "minimal", exclude: true }, // no long thinking: text comes back fast
+    };
     try {
-      const response = await postCompletion({
-        model,
-        messages: [{ role: "user", content: [
-          { type: "text", text: TRANSCRIBE_PROMPT },
-          { type: "input_audio", input_audio: { data: audio, format: "wav" } },
-        ] }],
-        temperature: 0,
-        max_tokens: 1200,
-      });
+      if (stream) {
+        // Text is sent back piece by piece as it is written, so it appears in the box right away.
+        let upstream;
+        for (const attempt of [body, { ...body, reasoning: undefined }]) {
+          const controller = new AbortController();
+          const timer = setTimeout(() => controller.abort(), 40000);
+          upstream = await fetch("https://openrouter.ai/api/v1/chat/completions", {
+            method: "POST",
+            headers: { Authorization: `Bearer ${OPENROUTER_API_KEY}`, "Content-Type": "application/json", "HTTP-Referer": "https://amiralomari.xyz", "X-Title": "Amir AI" },
+            body: JSON.stringify({ ...attempt, stream: true }),
+            signal: controller.signal,
+          });
+          clearTimeout(timer);
+          if (upstream.status !== 400) break;
+        }
+        if (!upstream.ok || !upstream.body) throw new Error(`Upstream ${upstream.status}`);
+        let started = false;
+        for await (const text of streamTokens(upstream)) {
+          if (!started) {
+            started = true;
+            res.status(200);
+            res.setHeader("Content-Type", "text/plain; charset=utf-8");
+            res.setHeader("Cache-Control", "no-store");
+            res.setHeader("X-Accel-Buffering", "no");
+            res.flushHeaders();
+          }
+          res.write(text);
+        }
+        if (started) return res.end();
+        return res.status(200).type("text/plain").send("");
+      }
+      let response;
+      try {
+        response = await postCompletion(body);
+      } catch (error) {
+        if (error.response?.status !== 400) throw error;
+        delete body.reasoning;
+        response = await postCompletion(body);
+      }
       const text = String(response.data?.choices?.[0]?.message?.content || "")
         .replace(/^["“]|["”]$/g, "").replace(/\s+\n/g, "\n").trim();
       return res.json({ ok: true, text: text.slice(0, 4000) });
     } catch (error) {
       console.error(`❌ Transcribe error (${model}):`, error.response?.status || error.message);
+      if (res.headersSent) return res.end();
     }
   }
   return res.status(502).json({ ok: false, error: "Couldn't catch that. Please try again." });
