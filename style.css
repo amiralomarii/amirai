@@ -268,3 +268,20 @@ html.is-embedded .fineprint { display: none; }
   .stories-row::-webkit-scrollbar { display: none; }
   .story { flex: 0 0 74%; scroll-snap-align: start; }
 }
+
+/* Recording */
+.rec { flex: 1; display: flex; align-items: center; gap: 10px; min-width: 0; height: 38px; margin-left: -9px; }
+.rec[hidden] { display: none; }
+.composer.is-recording textarea, .composer.is-recording #mic-btn, .composer.is-recording #send-btn { display: none; }
+.rec-cancel, .rec-done { flex: none; width: 38px; height: 38px; border-radius: 50%; border: 0; display: grid; place-items: center; cursor: pointer; transition: background .2s, color .2s; }
+.rec-cancel { background: none; color: var(--mute); }
+.rec-cancel:hover { color: var(--ink); background: rgba(255, 255, 255, .06); }
+.rec-done { background: #eceef0; color: #0b0c0e; }
+.rec-done:hover { background: #fff; }
+.rec-cancel:focus-visible, .rec-done:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+.rec-wave { flex: 1; min-width: 0; height: 26px; }
+.rec-time { flex: none; font-size: 13px; color: var(--mute); font-variant-numeric: tabular-nums; }
+.composer.is-recording { border-color: rgba(255, 255, 255, .34); }
+.composer.is-transcribing textarea::placeholder { background: linear-gradient(90deg, #6f747c 0%, #eceef0 50%, #6f747c 100%); background-size: 200% 100%; -webkit-background-clip: text; background-clip: text; color: transparent; animation: shimmer 1.4s linear infinite; }
+@keyframes shimmer { from { background-position: 100% 0; } to { background-position: -100% 0; } }
+.fineprint.is-note { color: #d6d8dc; }

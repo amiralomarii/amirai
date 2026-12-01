@@ -14,7 +14,7 @@ const OPENROUTER_MODEL = process.env.OPENROUTER_MODEL || "google/gemini-3.7-flas
 const OPENROUTER_FALLBACK_MODEL =
   process.env.OPENROUTER_FALLBACK_MODEL || "qwen/qwen3.7-flash";
 
-const APP_VERSION = 14;
+const APP_VERSION = 15;
 const MAX_HISTORY_MESSAGES = 30;
 const MAX_MESSAGE_CHARS = 6000;
 const MAX_REQUESTS_PER_WINDOW = 40;
@@ -47,7 +47,8 @@ app.use(
     methods: ["GET", "POST"],
   })
 );
-app.use(bodyParser.json({ limit: "64kb" }));
+const smallJson = bodyParser.json({ limit: "64kb" });
+app.use((req, res, next) => (req.path === "/transcribe" ? next() : smallJson(req, res, next)));
 app.use(express.static(__dirname));
 
 const requestBuckets = new Map();
@@ -473,6 +474,49 @@ app.post("/fill", leadLimitFill, async (req, res) => {
     }
   }
   return res.status(502).json({ ok: false, error: "Couldn't fill it right now." });
+});
+
+/* Voice: the chat records the visitor, then this turns the recording into clean text.
+   Mixed Arabic and English stays in its own script and in the order it was spoken. */
+const TRANSCRIBE_PROMPT = `Transcribe this voice message for a chat box.
+- Write exactly what was said, in the order it was said. Do not translate, summarise or answer it.
+- Keep every word in the language it was spoken in: Arabic words in Arabic script, English words in English letters. Never transliterate one into the other. Brand and product names stay as people normally write them (for example ChatGPT, Alomari Tech).
+- Add natural punctuation and capitals like a careful writer: commas, full stops, question marks. Use Arabic punctuation (، ؟) inside Arabic sentences.
+- Leave out pure filler sounds (um, uh, eh, hmm, إمم) and repeated false starts, but keep every meaningful word, including dialect.
+- Output only the transcript text, with no quotes, labels or notes. If there is no speech, output nothing.`;
+const voiceHits = new Map();
+const TRANSCRIBE_MODELS = [...new Set([process.env.OPENROUTER_AUDIO_MODEL, OPENROUTER_MODEL, "google/gemini-2.5-flash"].filter(Boolean))];
+
+app.post("/transcribe", bodyParser.json({ limit: "6mb" }), async (req, res) => {
+  const ip = (req.headers["x-forwarded-for"] || req.socket.remoteAddress || "").toString().split(",")[0].trim();
+  const now = Date.now();
+  const recent = (voiceHits.get(ip) || []).filter((t) => now - t < 60 * 60 * 1000);
+  if (recent.length >= 40) return res.status(429).json({ ok: false, error: "Voice is busy right now. Please type for a moment." });
+  recent.push(now);
+  voiceHits.set(ip, recent);
+
+  const audio = typeof req.body?.audio === "string" ? req.body.audio : "";
+  if (!audio || audio.length < 2000 || !/^[A-Za-z0-9+/=]+$/.test(audio.slice(0, 200))) return res.status(400).json({ ok: false, error: "No recording came through." });
+
+  for (const model of TRANSCRIBE_MODELS) {
+    try {
+      const response = await postCompletion({
+        model,
+        messages: [{ role: "user", content: [
+          { type: "text", text: TRANSCRIBE_PROMPT },
+          { type: "input_audio", input_audio: { data: audio, format: "wav" } },
+        ] }],
+        temperature: 0,
+        max_tokens: 1200,
+      });
+      const text = String(response.data?.choices?.[0]?.message?.content || "")
+        .replace(/^["“]|["”]$/g, "").replace(/\s+\n/g, "\n").trim();
+      return res.json({ ok: true, text: text.slice(0, 4000) });
+    } catch (error) {
+      console.error(`❌ Transcribe error (${model}):`, error.response?.status || error.message);
+    }
+  }
+  return res.status(502).json({ ok: false, error: "Couldn't catch that. Please try again." });
 });
 
 app.get("/health", (_req, res) => {

@@ -16,7 +16,7 @@
       // Inside the website (iframe or ?embed=1) the chat drops its outer frame and matches the page.
       if (window.self !== window.top || /[?&]embed=1/.test(location.search)) document.documentElement.classList.add("is-embedded");
     </script>
-    <link rel="stylesheet" href="style.css?v=16" />
+    <link rel="stylesheet" href="style.css?v=17" />
   </head>
   <body>
     <main id="app-shell" class="app" aria-label="Amir AI assistant">
@@ -39,6 +39,12 @@
       <footer class="composer-wrap">
         <form id="composer" class="composer" autocomplete="off">
           <textarea id="user-input" rows="1" maxlength="4000" placeholder="Ask about Amir or Alomari Tech" aria-label="Message Amir AI" enterkeyhint="send" dir="auto"></textarea>
+          <div class="rec" id="rec" hidden>
+            <button type="button" class="rec-cancel" id="rec-cancel" aria-label="Cancel recording"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+            <canvas class="rec-wave" id="rec-wave" aria-hidden="true"></canvas>
+            <span class="rec-time" id="rec-time">0:00</span>
+            <button type="button" class="rec-done" id="rec-done" aria-label="Finish and turn into text"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></button>
+          </div>
           <button id="mic-btn" type="button" aria-label="Speak your question" title="Speak" hidden>
             <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3" stroke="currentColor" stroke-width="1.7"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
           </button>
@@ -52,8 +58,8 @@
 
     <template id="welcome-tpl">
       <div id="welcome" class="welcome">
-        <h2>Ask anything about Amir and Alomari Tech.</h2>
-        <p>What the team builds, how projects run, or whether AI fits your business.</p>
+        <h2>Ask about Amir, Alomari Tech, or your own business.</h2>
+        <p>Get clear answers, ideas for where AI fits your work, the latest from The Signal, and start a project right here. Type or speak, in English or Arabic.</p>
         <div class="starters" role="list">
           <button class="starter" type="button" data-intent="company" role="listitem"><span>What does Alomari Tech build?</span></button>
           <button class="starter" type="button" data-intent="lead" role="listitem"><span>How does Amir lead the company?</span></button>
@@ -64,6 +70,6 @@
       </div>
     </template>
 
-    <script defer src="script.js?v=16"></script>
+    <script defer src="script.js?v=17"></script>
   </body>
 </html>

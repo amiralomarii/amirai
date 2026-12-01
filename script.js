@@ -94,6 +94,7 @@ async function checkServer() {
     const res = await fetch(`${API_BASE}/health`, { cache: "no-store" });
     const data = await res.json().catch(() => ({}));
     serverVersion = Number(data?.version) || 0;
+    voice.update();
     setStatus("online", "Online");
   } catch {
     setStatus("waking", "Reconnecting");
@@ -726,39 +727,170 @@ async function copyText(text, button) {
 }
 
 /* ---------- Speak instead of type ----------
-   Only offered where the browser supports speech and the microphone is allowed. */
-(function setupMic() {
-  const Rec = window.SpeechRecognition || window.webkitSpeechRecognition;
+   Tap the mic and talk for as long as you like; pauses never cut you off. Tap the tick when done:
+   the recording is turned into clean, punctuated text in the box, ready to edit or send.
+   Mixed Arabic and English is written in the right script and order. */
+const voice = (() => {
   const mic = document.getElementById("mic-btn");
-  if (!Rec || !mic) return;
+  const bar = document.getElementById("rec");
+  const wave = document.getElementById("rec-wave");
+  const time = document.getElementById("rec-time");
+  const status = document.getElementById("composer-status");
+  const MAX_SECONDS = 180;
+  if (!mic || !bar || !navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) return { update() {} };
   const embedded = document.documentElement.classList.contains("is-embedded");
   const allowed = document.featurePolicy?.allowsFeature ? document.featurePolicy.allowsFeature("microphone") : !embedded;
-  if (!allowed) return;
-  mic.hidden = false;
-  let rec = null, base = "";
-  const stop = () => { rec?.stop(); };
-  const reset = () => { rec = null; mic.classList.remove("is-on"); mic.setAttribute("aria-label", "Speak your question"); autoGrow(); };
-  mic.addEventListener("click", () => {
-    if (rec) return stop();
-    const lastUser = [...messageHistory].reverse().find((m) => m.role === "user" && !m.display);
-    const arabic = /[؀-ۿ]/.test(input.value || lastUser?.content || "") || (navigator.language || "").startsWith("ar");
-    rec = new Rec();
-    rec.lang = arabic ? "ar-JO" : (navigator.language || "en-US");
-    rec.interimResults = true;
-    rec.continuous = false;
-    base = input.value.trim() ? `${input.value.trim()} ` : "";
-    rec.onresult = (e) => {
-      let text = "";
-      for (let i = 0; i < e.results.length; i += 1) text += e.results[i][0].transcript;
-      input.value = base + text;
-      autoGrow();
-    };
-    rec.onerror = reset;
-    rec.onend = () => { reset(); if (!isTouch()) input.focus(); };
+
+  let stream = null, recorder = null, chunks = [], ctx = null, analyser = null, raf = 0, started = 0, timer = 0, busy = false;
+  const original = status.innerHTML;
+  const note = (msg) => {
+    status.textContent = msg;
+    status.classList.add("is-note");
+    clearTimeout(note.t);
+    note.t = setTimeout(() => { status.innerHTML = original; status.classList.remove("is-note"); }, 4500);
+  };
+
+  const draw = () => {
+    const c = wave.getContext("2d"), pr = Math.min(window.devicePixelRatio || 1, 2);
+    const w = wave.clientWidth, h = wave.clientHeight;
+    if (wave.width !== Math.round(w * pr)) { wave.width = Math.round(w * pr); wave.height = Math.round(h * pr); }
+    c.setTransform(pr, 0, 0, pr, 0, 0);
+    c.clearRect(0, 0, w, h);
+    const data = new Uint8Array(analyser.fftSize);
+    analyser.getByteTimeDomainData(data);
+    let peak = 0;
+    for (let i = 0; i < data.length; i += 1) peak = Math.max(peak, Math.abs(data[i] - 128) / 128);
+    draw.levels = (draw.levels || []).concat(Math.min(1, peak * 2.6)).slice(-Math.floor(w / 4));
+    c.fillStyle = "#eceef0";
+    draw.levels.forEach((v, i) => {
+      const x = w - (draw.levels.length - i) * 4, bh = Math.max(2, v * (h - 4));
+      c.globalAlpha = 0.35 + v * 0.65;
+      c.fillRect(x, (h - bh) / 2, 2, bh);
+    });
+    c.globalAlpha = 1;
+    const secs = Math.floor((performance.now() - started) / 1000);
+    time.textContent = `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, "0")}`;
+    if (secs >= MAX_SECONDS) { finish(); return; }
+    raf = requestAnimationFrame(draw);
+  };
+
+  const cleanup = () => {
+    cancelAnimationFrame(raf);
+    clearTimeout(timer);
+    stream?.getTracks().forEach((t) => t.stop());
+    ctx?.close().catch(() => {});
+    stream = recorder = ctx = analyser = null;
+    draw.levels = [];
+    composer.classList.remove("is-recording");
+    bar.hidden = true;
+  };
+
+  async function start() {
+    if (busy || requestInFlight) return;
     try {
-      rec.start();
-      mic.classList.add("is-on");
-      mic.setAttribute("aria-label", "Stop listening");
-    } catch { reset(); }
-  });
+      stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+    } catch (e) {
+      note(e?.name === "NotAllowedError" ? "Microphone access is blocked. Allow it in your browser settings to speak." : "No microphone was found.");
+      return;
+    }
+    chunks = [];
+    recorder = new MediaRecorder(stream);
+    recorder.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
+    ctx = new (window.AudioContext || window.webkitAudioContext)();
+    analyser = ctx.createAnalyser();
+    analyser.fftSize = 1024;
+    ctx.createMediaStreamSource(stream).connect(analyser);
+    recorder.start(250);
+    started = performance.now();
+    composer.classList.add("is-recording");
+    bar.hidden = false;
+    raf = requestAnimationFrame(draw);
+  }
+
+  function cancel() {
+    if (!recorder) return;
+    recorder.onstop = null;
+    try { recorder.stop(); } catch { /* already stopped */ }
+    cleanup();
+    if (!isTouch()) input.focus();
+  }
+
+  function finish() {
+    if (!recorder) return;
+    const rec = recorder;
+    const type = rec.mimeType;
+    rec.onstop = () => transcribe(new Blob(chunks, { type }));
+    try { rec.stop(); } catch { cleanup(); }
+    cancelAnimationFrame(raf);
+    stream?.getTracks().forEach((t) => t.stop());
+  }
+
+  async function transcribe(blob) {
+    const seconds = (performance.now() - started) / 1000;
+    cleanup();
+    if (seconds < 0.6 || blob.size < 1200) { note("That was too short. Hold on a little longer and try again."); return; }
+    busy = true;
+    composer.classList.add("is-transcribing");
+    const before = input.value;
+    input.value = "";
+    input.placeholder = "Turning your voice into text";
+    input.disabled = true;
+    try {
+      const wav = await toWav(blob);
+      const res = await fetch(`${API_BASE}/transcribe`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ audio: wav }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.ok) throw new Error(data.error || "Couldn't catch that. Please try again.");
+      const text = String(data.text || "").trim();
+      input.value = before.trim() ? `${before.trim()} ${text}` : text;
+      if (!text) note("I couldn't hear any words. Please try again.");
+    } catch (error) {
+      input.value = before;
+      note(error.message || "Couldn't catch that. Please try again.");
+    } finally {
+      busy = false;
+      input.disabled = false;
+      input.placeholder = "Ask about Amir or Alomari Tech";
+      composer.classList.remove("is-transcribing");
+      autoGrow();
+      input.focus({ preventScroll: true });
+      const end = input.value.length;
+      try { input.setSelectionRange(end, end); } catch { /* not focusable */ }
+    }
+  }
+
+  // Any recording format the browser makes becomes a small 16 kHz mono WAV, which every speech model reads.
+  async function toWav(blob) {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    const decodeCtx = new AC();
+    const decoded = await decodeCtx.decodeAudioData(await blob.arrayBuffer());
+    decodeCtx.close().catch(() => {});
+    const rate = 16000;
+    const off = new OfflineAudioContext(1, Math.ceil(decoded.duration * rate), rate);
+    const src = off.createBufferSource();
+    src.buffer = decoded;
+    src.connect(off.destination);
+    src.start();
+    const pcm = (await off.startRendering()).getChannelData(0);
+    const buf = new ArrayBuffer(44 + pcm.length * 2), v = new DataView(buf);
+    const str = (o, t) => { for (let i = 0; i < t.length; i += 1) v.setUint8(o + i, t.charCodeAt(i)); };
+    str(0, "RIFF"); v.setUint32(4, 36 + pcm.length * 2, true); str(8, "WAVE"); str(12, "fmt ");
+    v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true); v.setUint32(24, rate, true);
+    v.setUint32(28, rate * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true); str(36, "data"); v.setUint32(40, pcm.length * 2, true);
+    for (let i = 0; i < pcm.length; i += 1) { const x = Math.max(-1, Math.min(1, pcm[i])); v.setInt16(44 + i * 2, x < 0 ? x * 0x8000 : x * 0x7fff, true); }
+    const bytes = new Uint8Array(buf);
+    let bin = "";
+    for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+    return btoa(bin);
+  }
+
+  mic.addEventListener("click", start);
+  document.getElementById("rec-cancel").addEventListener("click", cancel);
+  document.getElementById("rec-done").addEventListener("click", finish);
+  document.addEventListener("keydown", (e) => { if (recorder && e.key === "Escape") cancel(); if (recorder && e.key === "Enter") { e.preventDefault(); finish(); } });
+
+  return { update() { mic.hidden = !(allowed && serverVersion >= 15); } };
 })();
