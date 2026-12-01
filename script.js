@@ -727,24 +727,26 @@ async function copyText(text, button) {
 }
 
 /* ---------- Speak instead of type ----------
-   Tap the mic and talk for as long as you like; pauses never cut you off. Tap the tick when done:
-   the recording is turned into clean, punctuated text in the box, ready to edit or send.
-   Mixed Arabic and English is written in the right script and order. */
+   Tap the mic and talk for as long as you like; pauses never cut you off.
+   While you talk, your words appear live (using the same accurate model as the final text, so
+   Arabic and English stay correct). Tap the tick when done: the final text is written into the box,
+   ready to edit or send. */
 const voice = (() => {
   const mic = document.getElementById("mic-btn");
   const bar = document.getElementById("rec");
   const wave = document.getElementById("rec-wave");
   const time = document.getElementById("rec-time");
   const live = document.getElementById("rec-live");
-  const Speech = window.SpeechRecognition || window.webkitSpeechRecognition;
   const status = document.getElementById("composer-status");
-  const MAX_SECONDS = 180;
-  if (!mic || !bar || !navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) return { update() {} };
+  const MAX_SECONDS = 180, RATE = 16000, LIVE_EVERY = 2200, LIVE_WINDOW = 45;
+  if (!mic || !bar || !navigator.mediaDevices?.getUserMedia || !(window.AudioContext || window.webkitAudioContext)) return { update() {} };
   const embedded = document.documentElement.classList.contains("is-embedded");
   const allowed = document.featurePolicy?.allowsFeature ? document.featurePolicy.allowsFeature("microphone") : !embedded;
 
-  let stream = null, recorder = null, chunks = [], ctx = null, analyser = null, raf = 0, started = 0, timer = 0, busy = false;
-  let preview = null, previewText = "", previewFinal = "", level = 0, lastBar = 0;
+  let stream = null, ctx = null, analyser = null, proc = null, src = null, raf = 0, started = 0, busy = false, recording = false;
+  let pcm = [], pcmLength = 0, srcRate = 48000, liveTimer = 0, liveBusy = false, liveText = "", liveSent = 0;
+  let levels = [], level = 0, lastBar = 0;
+  const STEP = 5, BAR_MS = 60;
   const original = status.innerHTML;
   const note = (msg) => {
     status.textContent = msg;
@@ -753,138 +755,170 @@ const voice = (() => {
     note.t = setTimeout(() => { status.innerHTML = original; status.classList.remove("is-note"); }, 4500);
   };
 
-  const draw = () => {
+  // Smooth wave: bars glide continuously at screen refresh rate instead of jumping.
+  const draw = (now) => {
     const c = wave.getContext("2d"), pr = Math.min(window.devicePixelRatio || 1, 2);
     const w = wave.clientWidth, h = wave.clientHeight;
-    if (wave.width !== Math.round(w * pr)) { wave.width = Math.round(w * pr); wave.height = Math.round(h * pr); }
+    if (wave.width !== Math.round(w * pr) || wave.height !== Math.round(h * pr)) { wave.width = Math.round(w * pr); wave.height = Math.round(h * pr); }
     c.setTransform(pr, 0, 0, pr, 0, 0);
     c.clearRect(0, 0, w, h);
-    const data = new Uint8Array(analyser.fftSize);
-    analyser.getByteTimeDomainData(data);
+    const data = new Float32Array(analyser.fftSize);
+    analyser.getFloatTimeDomainData(data);
     let sum = 0;
-    for (let i = 0; i < data.length; i += 1) { const d = (data[i] - 128) / 128; sum += d * d; }
-    const rms = Math.min(1, Math.sqrt(sum / data.length) * 4.2);
-    level += (rms - level) * 0.25;
-    const now = performance.now();
-    if (now - lastBar > 90) { lastBar = now; draw.levels = (draw.levels || []).concat(level).slice(-Math.floor(w / 5)); }
+    for (let i = 0; i < data.length; i += 1) sum += data[i] * data[i];
+    const rms = Math.min(1, Math.sqrt(sum / data.length) * 5);
+    level += (rms - level) * (rms > level ? 0.45 : 0.12);
+    if (!lastBar) lastBar = now;
+    while (now - lastBar >= BAR_MS) { lastBar += BAR_MS; levels.push(level); if (levels.length > Math.ceil(w / STEP) + 2) levels.shift(); }
+    const shift = ((now - lastBar) / BAR_MS) * STEP;
     c.fillStyle = "#eceef0";
-    (draw.levels || []).forEach((v, i) => {
-      const x = w - ((draw.levels.length - i) * 5) + 1, bh = Math.max(2, v * (h - 4));
-      c.globalAlpha = 0.3 + v * 0.7;
-      c.beginPath();
-      if (c.roundRect) c.roundRect(x, (h - bh) / 2, 2.5, bh, 1.25); else c.rect(x, (h - bh) / 2, 2.5, bh);
-      c.fill();
-    });
+    for (let i = 0; i < levels.length; i += 1) {
+      const v = levels[i], x = w - (levels.length - i) * STEP - shift + STEP, bh = Math.max(2, v * (h - 2));
+      if (x < -3) continue;
+      c.globalAlpha = Math.min(1, 0.32 + v * 0.8) * Math.min(1, x / 24);
+      if (c.roundRect) { c.beginPath(); c.roundRect(x, (h - bh) / 2, 2.4, bh, 1.2); c.fill(); } else c.fillRect(x, (h - bh) / 2, 2.4, bh);
+    }
     c.globalAlpha = 1;
-    const secs = Math.floor((performance.now() - started) / 1000);
-    time.textContent = `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, "0")}`;
+    const secs = Math.floor((now - started) / 1000);
+    const label = `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, "0")}`;
+    if (time.textContent !== label) time.textContent = label;
     if (secs >= MAX_SECONDS) { finish(); return; }
     raf = requestAnimationFrame(draw);
   };
 
-  // Live words while speaking (a quick preview; the accurate text comes when you finish).
-  const startPreview = () => {
-    previewText = ""; previewFinal = ""; live.textContent = "";
-    bar.classList.toggle("has-live", !!Speech);
-    if (!Speech) return;
-    const lastUser = [...messageHistory].reverse().find((m) => m.role === "user" && !m.display);
-    const arabic = /[\u0600-\u06FF]/.test(input.value || lastUser?.content || "") || (navigator.language || "").startsWith("ar");
-    const run = () => {
-      if (!recorder) return;
-      try {
-        preview = new Speech();
-        preview.lang = arabic ? "ar-JO" : (navigator.language || "en-US");
-        preview.continuous = true;
-        preview.interimResults = true;
-        preview.onresult = (e) => {
-          let interim = "";
-          for (let i = e.resultIndex; i < e.results.length; i += 1) {
-            if (e.results[i].isFinal) previewFinal += `${e.results[i][0].transcript} `;
-            else interim += e.results[i][0].transcript;
-          }
-          previewText = (previewFinal + interim).trim();
-          live.textContent = previewText;
-          live.scrollLeft = live.dir === "rtl" ? -live.scrollWidth : live.scrollWidth;
-        };
-        preview.onerror = () => {};
-        preview.onend = () => { if (recorder) setTimeout(run, 120); }; // keep listening through pauses
-        preview.start();
-      } catch { /* preview is optional */ }
-    };
-    run();
+  // Raw audio is kept as it is recorded, so a clean WAV can be made at any moment.
+  function wavBase64(fromSeconds = 0) {
+    const startAt = Math.max(0, Math.floor(fromSeconds * srcRate));
+    const total = pcmLength - startAt;
+    if (total <= 0) return "";
+    const ratio = srcRate / RATE, outLen = Math.floor(total / ratio);
+    const flat = new Float32Array(total);
+    let off = 0, skip = startAt;
+    for (const chunk of pcm) {
+      if (skip >= chunk.length) { skip -= chunk.length; continue; }
+      const part = skip ? chunk.subarray(skip) : chunk;
+      skip = 0;
+      flat.set(part.subarray(0, Math.min(part.length, total - off)), off);
+      off += part.length;
+      if (off >= total) break;
+    }
+    const buf = new ArrayBuffer(44 + outLen * 2), v = new DataView(buf);
+    const str = (o, t) => { for (let i = 0; i < t.length; i += 1) v.setUint8(o + i, t.charCodeAt(i)); };
+    str(0, "RIFF"); v.setUint32(4, 36 + outLen * 2, true); str(8, "WAVE"); str(12, "fmt ");
+    v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true); v.setUint32(24, RATE, true);
+    v.setUint32(28, RATE * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true); str(36, "data"); v.setUint32(40, outLen * 2, true);
+    for (let i = 0; i < outLen; i += 1) {
+      // Average the samples that fall into each output sample (clean downsampling).
+      const a = Math.floor(i * ratio), b = Math.min(total, Math.floor((i + 1) * ratio));
+      let acc = 0;
+      for (let j = a; j < b; j += 1) acc += flat[j];
+      const x = Math.max(-1, Math.min(1, acc / Math.max(1, b - a)));
+      v.setInt16(44 + i * 2, x < 0 ? x * 0x8000 : x * 0x7fff, true);
+    }
+    const bytes = new Uint8Array(buf);
+    let bin = "";
+    for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+    return btoa(bin);
+  }
+
+  const showLive = (text) => {
+    live.dir = /[\u0600-\u06FF]/.test(text) ? "rtl" : "ltr";
+    live.classList.toggle("is-empty", !text);
+    live.innerHTML = text ? `<span>${escapeHtml(text)}</span>` : "";
   };
-  const stopPreview = () => { const p = preview; preview = null; if (p) { p.onend = null; try { p.abort(); } catch { /* done */ } } };
+
+  // Every couple of seconds, the recent part of the recording is written out by the same model.
+  async function liveTick() {
+    if (!recording || liveBusy) return;
+    const secs = pcmLength / srcRate;
+    if (secs < 1.2 || secs - liveSent < 0.8) return;
+    liveBusy = true;
+    liveSent = secs;
+    try {
+      const from = Math.max(0, secs - LIVE_WINDOW);
+      const res = await fetch(`${API_BASE}/transcribe?live=1`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ audio: wavBase64(from) }) });
+      const data = await res.json().catch(() => ({}));
+      if (recording && data.ok && data.text) { liveText = data.text.replace(/^\s*["“]|["”]\s*$/g, "").trim(); showLive(liveText); }
+    } catch { /* the live line is optional */ }
+    liveBusy = false;
+  }
 
   const cleanup = () => {
-    stopPreview();
-    bar.classList.remove("has-live");
+    recording = false;
     cancelAnimationFrame(raf);
-    clearTimeout(timer);
+    clearInterval(liveTimer);
+    try { proc?.disconnect(); src?.disconnect(); } catch { /* done */ }
     stream?.getTracks().forEach((t) => t.stop());
     ctx?.close().catch(() => {});
-    stream = recorder = ctx = analyser = null;
-    draw.levels = [];
+    stream = ctx = analyser = proc = src = null;
+    levels = []; level = 0; lastBar = 0;
     composer.classList.remove("is-recording");
+    bar.classList.remove("has-live");
     bar.hidden = true;
+    showLive("");
   };
 
   async function start() {
-    if (busy || requestInFlight) return;
+    if (busy || requestInFlight || recording) return;
     try {
-      stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+      stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 } });
     } catch (e) {
       note(e?.name === "NotAllowedError" ? "Microphone access is blocked. Allow it in your browser settings to speak." : "No microphone was found.");
       return;
     }
-    chunks = [];
-    recorder = new MediaRecorder(stream);
-    recorder.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
-    ctx = new (window.AudioContext || window.webkitAudioContext)();
+    const AC = window.AudioContext || window.webkitAudioContext;
+    ctx = new AC();
+    if (ctx.state === "suspended") await ctx.resume().catch(() => {});
+    srcRate = ctx.sampleRate;
+    src = ctx.createMediaStreamSource(stream);
     analyser = ctx.createAnalyser();
     analyser.fftSize = 1024;
-    ctx.createMediaStreamSource(stream).connect(analyser);
-    recorder.start(250);
+    src.connect(analyser);
+    proc = ctx.createScriptProcessor(4096, 1, 1);
+    pcm = []; pcmLength = 0; liveText = ""; liveSent = 0;
+    proc.onaudioprocess = (e) => {
+      if (!recording) return;
+      const d = new Float32Array(e.inputBuffer.getChannelData(0));
+      pcm.push(d); pcmLength += d.length;
+    };
+    src.connect(proc);
+    proc.connect(ctx.destination); // needed for the browser to deliver audio; the output stays silent
+    recording = true;
     started = performance.now();
     composer.classList.add("is-recording");
+    bar.classList.add("has-live");
     bar.hidden = false;
+    showLive("");
     raf = requestAnimationFrame(draw);
-    startPreview();
+    liveTimer = setInterval(liveTick, LIVE_EVERY);
   }
 
   function cancel() {
-    if (!recorder) return;
-    recorder.onstop = null;
-    try { recorder.stop(); } catch { /* already stopped */ }
+    if (!recording) return;
     cleanup();
     if (!isTouch()) input.focus();
   }
 
   function finish() {
-    if (!recorder) return;
-    const rec = recorder;
-    const type = rec.mimeType;
-    rec.onstop = () => transcribe(new Blob(chunks, { type }));
-    try { rec.stop(); } catch { cleanup(); }
-    cancelAnimationFrame(raf);
-    stream?.getTracks().forEach((t) => t.stop());
+    if (!recording) return;
+    const seconds = pcmLength / srcRate;
+    const wav = seconds >= 0.6 ? wavBase64(0) : "";
+    const quick = liveText;
+    cleanup();
+    if (!wav) { note("That was too short. Hold on a little longer and try again."); return; }
+    transcribe(wav, quick);
   }
 
-  async function transcribe(blob) {
-    const seconds = (performance.now() - started) / 1000;
-    const quick = previewText;
-    cleanup();
-    if (seconds < 0.6 || blob.size < 1200) { note("That was too short. Hold on a little longer and try again."); return; }
+  async function transcribe(wav, quick) {
     busy = true;
     composer.classList.add("is-transcribing");
     const before = input.value.trim();
     const join = (t) => (before ? `${before} ${t}` : t);
-    // Show the quick preview straight away, then replace it with the accurate text as it arrives.
     input.value = quick ? join(quick) : before;
     input.placeholder = "Writing it out";
     input.readOnly = true;
     autoGrow();
     try {
-      const wav = await toWav(blob);
       const res = await fetch(`${API_BASE}/transcribe${serverVersion >= 16 ? "?stream=1" : ""}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -899,7 +933,7 @@ const voice = (() => {
           if (done) break;
           text += dec.decode(value, { stream: true });
           const shown = text.replace(/^\s*["“]/, "");
-          if (first && shown.trim()) { first = false; composer.classList.remove("is-transcribing"); }
+          if (first && shown.trim().length > Math.min(12, (quick || "").length)) { first = false; composer.classList.remove("is-transcribing"); }
           if (!first) { input.value = join(shown); autoGrow(); }
         }
       } else {
@@ -912,7 +946,7 @@ const voice = (() => {
       else if (!quick) note("I couldn't hear any words. Please try again.");
     } catch (error) {
       input.value = quick ? join(quick) : before;
-      note(quick ? "Kept the quick version. Check it before sending." : error.message || "Couldn't catch that. Please try again.");
+      note(quick ? "Kept the live version. Check it before sending." : error.message || "Couldn't catch that. Please try again.");
     } finally {
       busy = false;
       input.readOnly = false;
@@ -925,35 +959,14 @@ const voice = (() => {
     }
   }
 
-  // Any recording format the browser makes becomes a small 16 kHz mono WAV, which every speech model reads.
-  async function toWav(blob) {
-    const AC = window.AudioContext || window.webkitAudioContext;
-    const decodeCtx = new AC();
-    const decoded = await decodeCtx.decodeAudioData(await blob.arrayBuffer());
-    decodeCtx.close().catch(() => {});
-    const rate = 16000;
-    const off = new OfflineAudioContext(1, Math.ceil(decoded.duration * rate), rate);
-    const src = off.createBufferSource();
-    src.buffer = decoded;
-    src.connect(off.destination);
-    src.start();
-    const pcm = (await off.startRendering()).getChannelData(0);
-    const buf = new ArrayBuffer(44 + pcm.length * 2), v = new DataView(buf);
-    const str = (o, t) => { for (let i = 0; i < t.length; i += 1) v.setUint8(o + i, t.charCodeAt(i)); };
-    str(0, "RIFF"); v.setUint32(4, 36 + pcm.length * 2, true); str(8, "WAVE"); str(12, "fmt ");
-    v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true); v.setUint32(24, rate, true);
-    v.setUint32(28, rate * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true); str(36, "data"); v.setUint32(40, pcm.length * 2, true);
-    for (let i = 0; i < pcm.length; i += 1) { const x = Math.max(-1, Math.min(1, pcm[i])); v.setInt16(44 + i * 2, x < 0 ? x * 0x8000 : x * 0x7fff, true); }
-    const bytes = new Uint8Array(buf);
-    let bin = "";
-    for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
-    return btoa(bin);
-  }
-
   mic.addEventListener("click", start);
   document.getElementById("rec-cancel").addEventListener("click", cancel);
   document.getElementById("rec-done").addEventListener("click", finish);
-  document.addEventListener("keydown", (e) => { if (recorder && e.key === "Escape") cancel(); if (recorder && e.key === "Enter") { e.preventDefault(); finish(); } });
+  document.addEventListener("keydown", (e) => {
+    if (!recording) return;
+    if (e.key === "Escape") cancel();
+    if (e.key === "Enter") { e.preventDefault(); finish(); }
+  });
 
   return { update() { mic.hidden = !(allowed && serverVersion >= 15); } };
 })();

@@ -14,7 +14,7 @@ const OPENROUTER_MODEL = process.env.OPENROUTER_MODEL || "google/gemini-3.7-flas
 const OPENROUTER_FALLBACK_MODEL =
   process.env.OPENROUTER_FALLBACK_MODEL || "qwen/qwen3.7-flash";
 
-const APP_VERSION = 16;
+const APP_VERSION = 17;
 const MAX_HISTORY_MESSAGES = 30;
 const MAX_MESSAGE_CHARS = 6000;
 const MAX_REQUESTS_PER_WINDOW = 40;
@@ -490,10 +490,13 @@ const TRANSCRIBE_MODELS = [...new Set([process.env.OPENROUTER_AUDIO_MODEL, OPENR
 app.post("/transcribe", bodyParser.json({ limit: "6mb" }), async (req, res) => {
   const ip = (req.headers["x-forwarded-for"] || req.socket.remoteAddress || "").toString().split(",")[0].trim();
   const now = Date.now();
-  const recent = (voiceHits.get(ip) || []).filter((t) => now - t < 60 * 60 * 1000);
-  if (recent.length >= 40) return res.status(429).json({ ok: false, error: "Voice is busy right now. Please type for a moment." });
+  // Live previews are frequent and small; finished recordings are counted separately.
+  const live = req.query.live === "1";
+  const key = `${ip}|${live ? "live" : "final"}`;
+  const recent = (voiceHits.get(key) || []).filter((t) => now - t < 60 * 60 * 1000);
+  if (recent.length >= (live ? 900 : 60)) return res.status(429).json({ ok: false, error: "Voice is busy right now. Please type for a moment." });
   recent.push(now);
-  voiceHits.set(ip, recent);
+  voiceHits.set(key, recent);
 
   const audio = typeof req.body?.audio === "string" ? req.body.audio : "";
   if (!audio || audio.length < 2000 || !/^[A-Za-z0-9+/=]+$/.test(audio.slice(0, 200))) return res.status(400).json({ ok: false, error: "No recording came through." });
