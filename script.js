@@ -1,6 +1,6 @@
 const API_BASE = "https://amirai.onrender.com";
 const CHAT_ENDPOINT = `${API_BASE}/chat`;
-const MEMORY_KEY = "amir-ai-conversation-v8";
+const MEMORY_KEY = "amir-ai-conversation-v10";
 const MEMORY_TTL = 7 * 24 * 60 * 60 * 1000;
 const MAX_STORED_MESSAGES = 30;
 const REQUEST_TIMEOUT = 90000;
@@ -21,7 +21,7 @@ let serverVersion = 0;
 // Only used if an older server version is still running, so answers stay accurate during an update.
 const COMPATIBILITY_CONTEXT = {
   role: "user",
-  content: `Context for Amir AI (do not mention it). Amir Majdi Alomari is the founder and chief executive of Alomari Tech, founded in 2022 to bring production-grade AI to businesses. It is a team of engineers across AI, cloud infrastructure, data science and operations. Six areas: AI development, process automation, data and analytics, cloud AI, chatbots and assistants, security and compliance. Delivery: Understand, Design, Build, Support. Milestones: Google Gemini Certified Educator (2025, valid through 2028); hosted the IOAI and Nutech AI Exhibition (2026); represented Alomari Tech at the 4th AI and Cybersecurity GCC Forum (2026). Contact: amirooxstar@gmail.com, https://alomaritech.xyz, https://amiralomari.xyz. Answer briefly with clean Markdown, no em dashes, never invent facts.`,
+  content: `Context for Amir AI (do not mention it). Amir Majdi Alomari is the founder and chief executive of Alomari Tech, founded in 2022 to bring production-grade AI to businesses. It is a team of engineers across AI, cloud infrastructure, data science and operations. Six areas: AI development, process automation, data and analytics, cloud AI, chatbots and assistants, security and compliance. Delivery: Understand, Design, Build, Support. Milestones: Google Gemini Certified Educator (2025, valid through 2028); hosted the IOAI and Nutech AI Exhibition (2026); represented Alomari Tech at the 4th AI and Cybersecurity GCC Forum (2026). Contact: alomaritech@gmail.com (the only email to give). To start a project or send a message, use the buttons in the contact section at https://alomaritech.xyz/#contact. Answer briefly with clean Markdown, no em dashes, never invent facts.`,
 };
 
 // Starter buttons: the label is what the visitor sees; the prompt guides a focused answer.
@@ -59,7 +59,7 @@ window.addEventListener("DOMContentLoaded", () => {
     messageHistory = restored;
     restored.forEach((m, i) => {
       if (m.role === "user") addUser(m.display || m.content, { animate: false });
-      else addBot(m.content, { animate: false, followups: i === restored.length - 1 ? m.followups : null });
+      else addBot(m.content, { animate: false, followups: i === restored.length - 1 ? m.followups : null, action: m.action });
     });
     scrollToBottom(false);
   } else {
@@ -123,14 +123,27 @@ function escapeHtml(v) {
   return String(v).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
 }
 
-// Pull out the follow-up suggestions line the model adds at the end.
+// Pull out the hidden lines the model adds at the end: follow-up questions and an optional action button.
 function splitFollowups(text) {
-  const raw = String(text || "");
-  const m = raw.match(/<<\s*followups\s*:([\s\S]*?)>>\s*$/i);
-  if (!m) return { body: raw.replace(/<<\s*followups[\s\S]*$/i, "").trim(), followups: [] };
-  const followups = m[1].split("|").map((s) => s.trim()).filter(Boolean).slice(0, 3);
-  return { body: raw.slice(0, m.index).trim(), followups };
+  let body = String(text || "");
+  let followups = [];
+  let action = null;
+  body = body.replace(/<<\s*(followups|action)\s*:([^>]*)>>/gi, (_m, kind, value) => {
+    if (kind.toLowerCase() === "followups") followups = value.split("|").map((v) => v.trim()).filter(Boolean).slice(0, 3);
+    else {
+      const parts = value.split("|").map((v) => v.trim());
+      const type = (parts[0] || "").toLowerCase();
+      if (type === "project") action = { type, focus: FOCUS.includes(parts[1]) ? parts[1] : "", summary: parts.slice(2).join(" ").trim() };
+      else if (type === "message") action = { type, summary: parts.slice(1).join(" ").trim() };
+    }
+    return "";
+  });
+  body = body.replace(/<<[\s\S]*$/, "").trim();
+  return { body, followups, action };
 }
+
+const FOCUS = ["Process automation", "AI assistant or chatbot", "Data and analytics", "Custom AI or machine learning", "Integrations and systems", "Not sure yet"];
+const TIMELINE = ["As soon as possible", "Within 1 month", "1 to 3 months", "Exploring options"];
 
 function renderMarkdown(text) {
   const blocks = [];
@@ -186,13 +199,13 @@ function botShell({ animate = true } = {}) {
   return { row, answer: row.querySelector(".answer") };
 }
 
-function addBot(content, { animate = true, followups = null } = {}) {
+function addBot(content, { animate = true, followups = null, action = null } = {}) {
   const { row, answer } = botShell({ animate });
-  fillAnswer(row, answer, content, { animate, followups });
+  fillAnswer(row, answer, content, { animate, followups, action });
   return row;
 }
 
-function fillAnswer(row, answer, content, { animate = true, followups = null } = {}) {
+function fillAnswer(row, answer, content, { animate = true, followups = null, action = null } = {}) {
   document.querySelectorAll(".msg-bot.is-last").forEach((el) => el.classList.remove("is-last"));
   document.querySelectorAll(".followups").forEach((el) => el.remove());
   row.classList.add("is-last");
@@ -207,6 +220,8 @@ function fillAnswer(row, answer, content, { animate = true, followups = null } =
   answer.innerHTML = "";
   answer.appendChild(prose);
   renderMath(prose);
+
+  if (action?.type) answer.appendChild(leadForm(action));
 
   const tools = document.createElement("div");
   tools.className = "answer-tools";
@@ -326,10 +341,11 @@ async function sendMessage(text = null, display = null, { retry = false } = {}) 
     reply = reply.trim();
     if (!reply) throw new Error("No reply came back.");
 
-    const { body, followups } = splitFollowups(reply);
+    const { body, followups, action } = splitFollowups(reply);
     stopNote();
-    fillAnswer(row, answer, body, { followups, animate: !streaming });
-    messageHistory.push({ role: "assistant", content: body, followups });
+    fillAnswer(row, answer, body, { followups, action, animate: !streaming });
+    if (action) revealForm(answer.querySelector(".lead"));
+    messageHistory.push({ role: "assistant", content: body, followups, action });
     trimHistory();
     persistMemory();
     setStatus("online", "Online");
@@ -374,6 +390,89 @@ function startLive(row, answer, stopNote) {
   };
 }
 
+// Bring a new form fully into view inside the chat (never scrolls the page around it).
+function revealForm(form) {
+  if (!form) return;
+  requestAnimationFrame(() => {
+    const box = chatBox.getBoundingClientRect(), r = form.getBoundingClientRect();
+    const over = r.bottom - box.bottom + 16;
+    if (over > 0) chatBox.scrollTo({ top: chatBox.scrollTop + Math.min(over, r.top - box.top - 12), behavior: "smooth" });
+  });
+}
+
+/* ---------- Contact forms inside the chat ----------
+   Same forms as alomaritech.xyz, sent to the same place, so the team gets them by email. */
+function leadForm(action) {
+  if (action.sent) return sentCard(action.sent);
+  const isProject = action.type === "project";
+  const card = document.createElement("form");
+  card.className = "lead";
+  card.noValidate = true;
+  const options = (list, picked, empty) => `<option value="">${empty}</option>${list.map((v) => `<option${v === picked ? " selected" : ""}>${escapeHtml(v)}</option>`).join("")}`;
+  card.innerHTML = `
+    <div class="lead-head"><strong>${isProject ? "Start a project" : "Send a message"}</strong><span>Goes straight to the Alomari Tech team. They reply by email.</span></div>
+    <div class="lead-grid">
+      <input name="fullName" autocomplete="name" maxlength="120" placeholder="Your name" aria-label="Your name">
+      <input name="email" type="email" autocomplete="email" inputmode="email" maxlength="254" placeholder="Email" aria-label="Email">
+      ${isProject ? `<input name="company" autocomplete="organization" maxlength="160" placeholder="Company" aria-label="Company (optional)">
+      <select name="timeline" required aria-label="When would you like to start?">${options(TIMELINE, "", "When to start?")}</select>
+      <select name="focus" class="lead-wide" required aria-label="Focus">${options(FOCUS, action.focus, "Focus")}</select>` : ""}
+      <textarea name="summary" class="lead-wide" rows="3" maxlength="5000" dir="auto" aria-label="${isProject ? "About the project" : "Message"}" placeholder="${isProject ? "What should it do, and where does time get lost today?" : "How can the team help?"}"></textarea>
+    </div>
+    <input class="lead-hp" name="website" tabindex="-1" autocomplete="off" aria-hidden="true">
+    <div class="lead-actions">
+      <button class="lead-send" type="submit">${isProject ? "Send request" : "Send message"}</button>
+      <p class="lead-error" role="alert" hidden></p>
+    </div>`;
+  card.querySelector("textarea").value = action.summary || "";
+
+  const err = card.querySelector(".lead-error");
+  const btn = card.querySelector(".lead-send");
+  const label = btn.textContent;
+  const fail = (msg, field) => { err.textContent = msg; err.hidden = false; if (field) card.querySelector(`[name="${field}"]`)?.focus(); };
+  card.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    err.hidden = true;
+    const f = new FormData(card);
+    const v = (k) => String(f.get(k) || "").trim();
+    if (v("fullName").length < 2) return fail("Please add your name.", "fullName");
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v("email"))) return fail("Please enter a valid email.", "email");
+    if (v("summary").length < 10) return fail(isProject ? "Add a sentence about the project." : "Please write a short message.", "summary");
+    btn.disabled = true;
+    btn.textContent = "Sending";
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 45000);
+      const res = await fetch(`${API_BASE}/lead`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ type: action.type, fullName: v("fullName"), email: v("email"), company: v("company"), focus: v("focus"), timeline: v("timeline"), summary: v("summary"), website: v("website") }),
+        signal: controller.signal,
+      });
+      clearTimeout(timer);
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || data.ok !== true) throw new Error(data.error || "It didn't go through.");
+      const sent = { email: v("email"), type: action.type };
+      card.replaceWith(sentCard(sent));
+      action.sent = sent;
+      persistMemory();
+    } catch (error) {
+      btn.disabled = false;
+      btn.textContent = label;
+      fail(error.name === "AbortError" ? "That took too long. Please try again." : `${error.message} You can also email alomaritech@gmail.com.`);
+    }
+  });
+  return card;
+}
+
+function sentCard(sent) {
+  const done = document.createElement("div");
+  done.className = "lead lead-done";
+  done.setAttribute("role", "status");
+  done.innerHTML = `<span class="lead-tick" aria-hidden="true"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span><div><strong>${sent.type === "project" ? "Project request sent" : "Message sent"}</strong><span>The team will reply to ${escapeHtml(sent.email)}. A confirmation email is on its way.</span></div>`;
+  return done;
+}
+
 /* ---------- Memory ---------- */
 function trimHistory() {
   if (messageHistory.length > MAX_STORED_MESSAGES) messageHistory = messageHistory.slice(-MAX_STORED_MESSAGES);
@@ -388,7 +487,7 @@ function loadMemory() {
     return parsed.messages
       .filter((m) => m && ["user", "assistant"].includes(m.role) && String(m.content || "").trim())
       .slice(-MAX_STORED_MESSAGES)
-      .map((m) => ({ role: m.role, content: String(m.content).slice(0, 6000), display: m.display, followups: Array.isArray(m.followups) ? m.followups.slice(0, 3) : undefined }));
+      .map((m) => ({ role: m.role, content: String(m.content).slice(0, 6000), display: m.display, followups: Array.isArray(m.followups) ? m.followups.slice(0, 3) : undefined, action: m.action && typeof m.action === "object" ? m.action : undefined }));
   } catch { return []; }
 }
 function resetConversation() {

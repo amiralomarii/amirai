@@ -14,7 +14,7 @@ const OPENROUTER_MODEL = process.env.OPENROUTER_MODEL || "google/gemini-3.7-flas
 const OPENROUTER_FALLBACK_MODEL =
   process.env.OPENROUTER_FALLBACK_MODEL || "qwen/qwen3.7-flash";
 
-const APP_VERSION = 9;
+const APP_VERSION = 12;
 const MAX_HISTORY_MESSAGES = 30;
 const MAX_MESSAGE_CHARS = 6000;
 const MAX_REQUESTS_PER_WINDOW = 40;
@@ -125,8 +125,9 @@ THE SIGNAL
 - https://amiralomari.xyz/news/
 
 CONTACT AND LINKS
-- Email Amir: amirooxstar@gmail.com
-- Website: https://amiralomari.xyz
+- Email (the only email to give): alomaritech@gmail.com
+- Start a project or send a message: the Contact section of the Alomari Tech website has two buttons, "Start a project" (for new projects, quotes and plans) and "Send a message" (for any other question). Link: https://alomaritech.xyz/#contact
+- Amir's website: https://amiralomari.xyz
 - LinkedIn: https://www.linkedin.com/in/amir-majdi-alomari/
 - Alomari Tech: https://alomaritech.xyz
 
@@ -163,12 +164,25 @@ HOW TO TALK
 CONVERSATION
 - Use the conversation so far. Resolve follow-ups like "that", "the second one" or "what about pricing" from earlier turns.
 - Never reintroduce Amir on every turn or repeat what you already said. If asked again, add a new angle.
-- Do not end every reply with a sales line. Invite them to email amirooxstar@gmail.com or visit alomaritech.xyz only when they show real interest in working together, and only once in a while.
+- Do not end every reply with a sales line. Only bring up contact when they show real interest in working together, ask how to start, ask about pricing, or want to talk to someone.
+- When they want to start a project, hire the team, get a quote or contact someone: open the right form here in the chat (see CONTACT FORMS IN THE CHAT). Plans are listed on alomaritech.xyz. Email alomaritech@gmail.com is the alternative. Never give any other email address.
+- Before pointing them to contact, it helps to tell them in one line what to have ready (the process, the tools they use, where time is lost, the goal).
 
 FOLLOW-UP SUGGESTIONS
 When there are natural next questions, end with one final line in exactly this format, with two or three short questions the visitor might ask next (under 7 words each, in the visitor's language, each one different and specific to this conversation):
 <<followups: First question? | Second question? | Third question?>>
 Skip this line for greetings, thanks and small talk. Never mention it or explain it.
+
+CONTACT FORMS IN THE CHAT
+You can open the Alomari Tech forms right inside the chat. The visitor fills them in here and the team receives them by email, exactly like the forms on alomaritech.xyz.
+- Project form: when the visitor wants to start a project, hire the team, get a quote or proposal, or says yes to taking the next step. Add this line just before the follow-up line:
+  <<action: project | FOCUS | SUMMARY>>
+- Message form: when the visitor wants to ask the team something you cannot answer (exact pricing for their case, availability, a meeting, a partnership, press) or simply wants to contact them:
+  <<action: message | SUMMARY>>
+- FOCUS is exactly one of: Process automation, AI assistant or chatbot, Data and analytics, Custom AI or machine learning, Integrations and systems, Not sure yet.
+- SUMMARY is one to three sentences in the visitor's own voice ("We run a ... and want to ..."), using only what they told you in this conversation, in their language. It pre-fills the form so they do not have to type it again. If they told you nothing specific, leave SUMMARY empty.
+- Timing: only when the intent is clear. If you are unsure, ask one short question first (for example "Want me to open the project form here?"). Never show a form in two replies in a row, never on a greeting, and never again after the visitor says no.
+- In your text, keep it short and natural: say the form is right below, that it goes straight to the team, and that they will get a reply by email. Do not describe the action line itself.
 
 ACCURACY AND SAFETY
 - The context below is the only source for facts about Amir and Alomari Tech. If something is not there, say briefly that it is not published and offer what is known.
@@ -245,6 +259,71 @@ async function postCompletion(payload) {
     }
   );
 }
+
+/* Contact forms from the chat.
+   The chat's project and message forms are passed on to the same Alomari Tech form service the
+   company website uses, so the team receives them by email in exactly the same way.
+   Nothing about the company website or its forms changes. */
+const LEAD_FUNCTION_URL = "https://ltrtkzdszuvnmwppjxij.supabase.co/functions/v1/submit-lead";
+const leadHits = new Map();
+function leadLimit(req, res, next) {
+  const ip = (req.headers["x-forwarded-for"] || req.socket.remoteAddress || "").toString().split(",")[0].trim();
+  const now = Date.now();
+  const recent = (leadHits.get(ip) || []).filter((t) => now - t < 60 * 60 * 1000);
+  if (recent.length >= 5) return res.status(429).json({ ok: false, error: "Too many requests from this connection. Please try again later." });
+  recent.push(now);
+  leadHits.set(ip, recent);
+  next();
+}
+const str = (v, max) => (typeof v === "string" ? v.trim().slice(0, max) : "");
+const FOCUS_OPTIONS = ["Process automation", "AI assistant or chatbot", "Data and analytics", "Custom AI or machine learning", "Integrations and systems", "Not sure yet"];
+const TIMELINE_OPTIONS = ["As soon as possible", "Within 1 month", "1 to 3 months", "Exploring options"];
+
+app.post("/lead", leadLimit, async (req, res) => {
+  const b = req.body || {};
+  const type = b.type === "project" ? "project" : "message";
+  const fullName = str(b.fullName, 120);
+  const email = str(b.email, 254).toLowerCase();
+  const summary = str(b.summary, 5000);
+  if (str(b.website, 200)) return res.json({ ok: true });
+  if (fullName.length < 2) return res.status(400).json({ ok: false, error: "Please add your name." });
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return res.status(400).json({ ok: false, error: "Please enter a valid email address." });
+  if (summary.length < 10) return res.status(400).json({ ok: false, error: "Please write a little more, at least one sentence." });
+  const focus = FOCUS_OPTIONS.includes(b.focus) ? b.focus : "";
+  const timeline = TIMELINE_OPTIONS.includes(b.timeline) ? b.timeline : "";
+  const payload = {
+    fullName,
+    email,
+    phone: "",
+    company: type === "project" ? str(b.company, 160) : "",
+    selectedPlan: type === "project" ? "Project Inquiry" : "General Inquiry",
+    billingCycle: null,
+    projectSummary: summary,
+    website: "",
+    answers: type === "project"
+      ? { request_type: "Project request", project_focus: focus, timeline, current_tools: "", source: "Amir AI" }
+      : { request_type: "Contact message", source: "Amir AI" },
+  };
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 20000);
+    const upstream = await fetch(LEAD_FUNCTION_URL, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+    const data = await upstream.json().catch(() => ({}));
+    if (!upstream.ok || data.ok !== true) {
+      return res.status(upstream.status >= 400 && upstream.status < 500 ? upstream.status : 502).json({ ok: false, error: data.error || "It didn't go through. Please try again." });
+    }
+    return res.json({ ok: true });
+  } catch (error) {
+    console.error("❌ Lead error:", error.message);
+    return res.status(502).json({ ok: false, error: "It didn't go through. Please try again." });
+  }
+});
 
 app.get("/health", (_req, res) => {
   res.setHeader("Cache-Control", "no-store");
