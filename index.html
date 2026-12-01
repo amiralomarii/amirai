@@ -16,7 +16,7 @@
       // Inside the website (iframe or ?embed=1) the chat drops its outer frame and matches the page.
       if (window.self !== window.top || /[?&]embed=1/.test(location.search)) document.documentElement.classList.add("is-embedded");
     </script>
-    <link rel="stylesheet" href="style.css?v=13" />
+    <link rel="stylesheet" href="style.css?v=16" />
   </head>
   <body>
     <main id="app-shell" class="app" aria-label="Amir AI assistant">
@@ -39,6 +39,9 @@
       <footer class="composer-wrap">
         <form id="composer" class="composer" autocomplete="off">
           <textarea id="user-input" rows="1" maxlength="4000" placeholder="Ask about Amir or Alomari Tech" aria-label="Message Amir AI" enterkeyhint="send" dir="auto"></textarea>
+          <button id="mic-btn" type="button" aria-label="Speak your question" title="Speak" hidden>
+            <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3" stroke="currentColor" stroke-width="1.7"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+          </button>
           <button id="send-btn" type="submit" aria-label="Send message" title="Send">
             <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg>
           </button>
@@ -61,6 +64,6 @@
       </div>
     </template>
 
-    <script defer src="script.js?v=13"></script>
+    <script defer src="script.js?v=16"></script>
   </body>
 </html>

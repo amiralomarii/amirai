@@ -59,7 +59,7 @@ window.addEventListener("DOMContentLoaded", () => {
     messageHistory = restored;
     restored.forEach((m, i) => {
       if (m.role === "user") addUser(m.display || m.content, { animate: false });
-      else addBot(m.content, { animate: false, followups: i === restored.length - 1 ? m.followups : null, action: m.action });
+      else addBot(m.content, { animate: false, followups: i === restored.length - 1 ? m.followups : null, action: m.action, ideas: m.ideas, stories: m.stories, entry: m });
     });
     scrollToBottom(false);
   } else {
@@ -127,19 +127,25 @@ function escapeHtml(v) {
 function splitFollowups(text) {
   let body = String(text || "");
   let followups = [];
-  let action = null;
-  body = body.replace(/<<\s*(followups|action)\s*:([^>]*)>>/gi, (_m, kind, value) => {
-    if (kind.toLowerCase() === "followups") followups = value.split("|").map((v) => v.trim()).filter(Boolean).slice(0, 3);
-    else {
+  let action = null, ideas = null, stories = null;
+  body = body.replace(/<<\s*(followups|action|ideas|stories)\s*:([^>]*)>>/gi, (_m, kind, value) => {
+    const k = kind.toLowerCase();
+    if (k === "followups") followups = value.split("|").map((v) => v.trim()).filter(Boolean).slice(0, 3);
+    else if (k === "ideas") {
+      const list = value.split("|").map((v) => { const [t, ...d] = v.split("::"); return { title: (t || "").trim(), text: d.join("::").trim() }; }).filter((i) => i.title);
+      if (list.length) ideas = list.slice(0, 3);
+    } else if (k === "stories") {
+      const list = value.split("|").map((v) => v.trim()).filter((v) => /^[a-z0-9-]+$/.test(v));
+      if (list.length) stories = [...new Set(list)].slice(0, 3);
+    } else {
       const parts = value.split("|").map((v) => v.trim());
       const type = (parts[0] || "").toLowerCase();
-      if (type === "project") action = { type, focus: FOCUS.includes(parts[1]) ? parts[1] : "", summary: parts.slice(2).join(" ").trim() };
-      else if (type === "message") action = { type, summary: parts.slice(1).join(" ").trim() };
+      if (type === "project" || type === "message") action = { type };
     }
     return "";
   });
   body = body.replace(/<<[\s\S]*$/, "").trim();
-  return { body, followups, action };
+  return { body, followups, action, ideas, stories };
 }
 
 const FOCUS = ["Process automation", "AI assistant or chatbot", "Data and analytics", "Custom AI or machine learning", "Integrations and systems", "Not sure yet"];
@@ -199,13 +205,13 @@ function botShell({ animate = true } = {}) {
   return { row, answer: row.querySelector(".answer") };
 }
 
-function addBot(content, { animate = true, followups = null, action = null } = {}) {
+function addBot(content, { animate = true, followups = null, action = null, ideas = null, stories = null, entry = null } = {}) {
   const { row, answer } = botShell({ animate });
-  fillAnswer(row, answer, content, { animate, followups, action });
+  fillAnswer(row, answer, content, { animate, followups, action, ideas, stories, entry });
   return row;
 }
 
-function fillAnswer(row, answer, content, { animate = true, followups = null, action = null } = {}) {
+function fillAnswer(row, answer, content, { animate = true, followups = null, action = null, ideas = null, stories = null, entry = null } = {}) {
   document.querySelectorAll(".msg-bot.is-last").forEach((el) => el.classList.remove("is-last"));
   document.querySelectorAll(".followups").forEach((el) => el.remove());
   row.classList.add("is-last");
@@ -221,6 +227,8 @@ function fillAnswer(row, answer, content, { animate = true, followups = null, ac
   answer.appendChild(prose);
   renderMath(prose);
 
+  if (ideas?.length) answer.appendChild(ideasCard(ideas, answer, entry));
+  if (stories?.length) answer.appendChild(storyCards(stories));
   if (action?.type) answer.appendChild(leadForm(action));
 
   const tools = document.createElement("div");
@@ -332,7 +340,7 @@ async function sendMessage(text = null, display = null, { retry = false } = {}) 
         reply += decoder.decode(value, { stream: true });
         live.update(reply);
       }
-      live.stop();
+      await live.finish();
     } else {
       const data = await res.json().catch(() => ({}));
       reply = data?.choices?.[0]?.message?.content || "";
@@ -341,11 +349,12 @@ async function sendMessage(text = null, display = null, { retry = false } = {}) 
     reply = reply.trim();
     if (!reply) throw new Error("No reply came back.");
 
-    const { body, followups, action } = splitFollowups(reply);
+    const { body, followups, action, ideas, stories } = splitFollowups(reply);
+    const entry = { role: "assistant", content: body, followups, action, ideas, stories };
     stopNote();
-    fillAnswer(row, answer, body, { followups, action, animate: !streaming });
+    fillAnswer(row, answer, body, { followups, action, ideas, stories, entry, animate: !streaming });
     if (action) revealForm(answer.querySelector(".lead"));
-    messageHistory.push({ role: "assistant", content: body, followups, action });
+    messageHistory.push(entry);
     trimHistory();
     persistMemory();
     setStatus("online", "Online");
@@ -362,35 +371,57 @@ async function sendMessage(text = null, display = null, { retry = false } = {}) 
   }
 }
 
-// Shows the answer as it is being written. Re-renders at most once per frame.
+// Shows the answer as it is being written. Text arrives from the server in uneven bursts,
+// so it is released at a steady, word-by-word pace instead, which reads smoothly.
 function startLive(row, answer, stopNote) {
-  let prose = null, pending = null, frame = 0, follow = true;
+  let prose = null, target = "", shown = 0, frame = 0, follow = true, done = null, last = 0;
   const onScroll = () => { follow = chatBox.scrollHeight - chatBox.scrollTop - chatBox.clientHeight < 80; };
   chatBox.addEventListener("scroll", onScroll, { passive: true });
-  const paint = () => {
+  const clean = (t) => {
+    let v = t.replace(/<<[\s\S]*$/, "").replace(/<$/, "");
+    if ((v.match(/\*\*/g) || []).length % 2) v += "**"; // close bold that is still being written
+    if ((v.match(/```/g) || []).length % 2) v += "\n```";
+    return v;
+  };
+  const tick = (now) => {
     frame = 0;
-    if (pending == null) return;
-    if (!prose) {
-      stopNote();
-      answer.innerHTML = "";
-      prose = document.createElement("div");
-      prose.className = "prose is-streaming";
-      prose.dir = "auto";
-      answer.appendChild(prose);
+    const dt = Math.min(64, last ? now - last : 16);
+    last = now;
+    const backlog = target.length - shown;
+    if (backlog > 0) {
+      // About 90 characters a second, faster when a lot is waiting or the reply has finished.
+      const rate = Math.min(900, (done ? 160 : 90) + backlog * (done ? 1.6 : 2.2));
+      shown = Math.min(target.length, shown + Math.max(1, (rate * dt) / 1000));
+      let cut = Math.floor(shown);
+      if (cut < target.length) { const sp = target.lastIndexOf(" ", cut); if (sp > 0 && cut - sp < 24) cut = sp; }
+      if (!prose) {
+        stopNote();
+        answer.innerHTML = "";
+        prose = document.createElement("div");
+        prose.className = "prose is-streaming";
+        prose.dir = "auto";
+        answer.appendChild(prose);
+      }
+      prose.innerHTML = renderMarkdown(clean(target.slice(0, cut)));
+      const tall = row.offsetHeight > chatBox.clientHeight * 0.7;
+      if (follow && !tall) chatBox.scrollTop = chatBox.scrollHeight;
     }
-    const visible = pending.replace(/<<[\s\S]*$/, "").replace(/<$/, "");
-    prose.innerHTML = renderMarkdown(visible);
-    const tall = row.offsetHeight > chatBox.clientHeight * 0.7;
-    if (follow && !tall) chatBox.scrollTop = chatBox.scrollHeight;
-    pending = null;
+    if (shown < target.length || !done) frame = requestAnimationFrame(tick);
+    else { chatBox.removeEventListener("scroll", onScroll); done(); }
   };
   return {
-    update(text) { pending = text; if (!frame) frame = requestAnimationFrame(paint); },
-    stop() { if (frame) cancelAnimationFrame(frame); paint(); chatBox.removeEventListener("scroll", onScroll); },
+    update(text) { target = text; if (!frame) frame = requestAnimationFrame(tick); },
+    // Resolves once everything received has been shown.
+    finish() {
+      return new Promise((resolve) => {
+        done = resolve;
+        if (!frame) frame = requestAnimationFrame(tick);
+      });
+    },
   };
 }
 
-// Bring a new form fully into view inside the chat (never scrolls the page around it).
+// Bring a new card or form fully into view inside the chat (never scrolls the page around it).
 function revealForm(form) {
   if (!form) return;
   requestAnimationFrame(() => {
@@ -417,6 +448,7 @@ function picker(el, list, value) {
   const close = (focus = true) => {
     menu.hidden = true;
     el.classList.remove("open", "up");
+    el.closest(".lead")?.classList.remove("menu-open");
     btn.setAttribute("aria-expanded", "false");
     document.removeEventListener("pointerdown", outside, true);
     if (focus) btn.focus();
@@ -426,6 +458,7 @@ function picker(el, list, value) {
     document.querySelectorAll(".pick.open").forEach((p) => p !== el && p.querySelector(".pick-menu")?.setAttribute("hidden", ""));
     menu.hidden = false;
     el.classList.add("open");
+    el.closest(".lead")?.classList.add("menu-open");
     btn.setAttribute("aria-expanded", "true");
     // Open upwards if there is not enough room below inside the chat.
     const box = chatBox.getBoundingClientRect(), r = btn.getBoundingClientRect();
@@ -449,6 +482,66 @@ function picker(el, list, value) {
     });
   });
   set(value);
+  return { set, value: () => input.value, button: btn };
+}
+
+function flash(el) {
+  el.classList.remove("just-filled");
+  void el.offsetWidth;
+  el.classList.add("just-filled");
+}
+
+/* ---------- Ideas card ----------
+   Shown when a visitor describes their business: three places AI could help, with a way to start. */
+function ideasCard(ideas, answer, entry) {
+  const card = document.createElement("div");
+  card.className = "ideas";
+  card.innerHTML = `<p class="ideas-head">Where AI could help</p>
+    <ol>${ideas.map((i) => `<li><strong dir="auto">${escapeHtml(i.title)}</strong>${i.text ? `<span dir="auto">${escapeHtml(i.text)}</span>` : ""}</li>`).join("")}</ol>
+    <button type="button" class="ideas-go">Start a project with these</button>`;
+  const go = card.querySelector(".ideas-go");
+  const openForm = (scroll) => {
+    go.remove();
+    const action = { type: "project" };
+    const form = leadForm(action);
+    card.after(form);
+    if (entry) { entry.ideasOpened = true; entry.action = action; persistMemory(); }
+    if (scroll) revealForm(form);
+  };
+  if (entry?.ideasOpened) go.remove();
+  go.addEventListener("click", () => openForm(true));
+  return card;
+}
+
+/* ---------- The Signal story cards ---------- */
+let signalCache = null;
+function loadSignal() {
+  if (!signalCache) {
+    signalCache = fetch(`${API_BASE}/signal`, { cache: "no-store" })
+      .then((r) => r.json())
+      .then((d) => (Array.isArray(d.stories) ? d.stories : []))
+      .catch(() => { signalCache = null; return []; });
+  }
+  return signalCache;
+}
+function storyCards(slugs) {
+  const wrap = document.createElement("div");
+  wrap.className = "stories";
+  wrap.hidden = true;
+  loadSignal().then((all) => {
+    const picked = slugs.map((s) => all.find((i) => i.slug === s)).filter(Boolean);
+    if (!picked.length) { wrap.remove(); return; }
+    const fmt = (d) => { try { return new Date(`${d}T12:00:00Z`).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" }); } catch { return d; } };
+    wrap.innerHTML = `<p class="stories-head">From The Signal</p><div class="stories-row">${picked.map((i) => `
+      <a class="story" href="${escapeHtml(i.url)}" target="_blank" rel="noopener">
+        <span class="story-img"><img src="${escapeHtml(i.cover)}" alt="" loading="lazy" decoding="async"></span>
+        <span class="story-text"><strong>${escapeHtml(i.title)}</strong><small>${escapeHtml(fmt(i.date))}</small></span>
+      </a>`).join("")}</div>`;
+    wrap.querySelectorAll("img").forEach((img) => img.addEventListener("error", () => img.closest(".story-img")?.classList.add("no-img")));
+    wrap.hidden = false;
+    if (wrap.closest(".msg-bot.is-last")) revealForm(wrap);
+  });
+  return wrap;
 }
 
 /* ---------- Contact forms inside the chat ----------
@@ -460,7 +553,10 @@ function leadForm(action) {
   card.className = "lead";
   card.noValidate = true;
   card.innerHTML = `
-    <div class="lead-head"><strong>${isProject ? "Start a project" : "Send a message"}</strong><span>Goes straight to the Alomari Tech team. They reply by email.</span></div>
+    <div class="lead-head">
+      <div><strong>${isProject ? "Start a project" : "Send a message"}</strong><span>Goes straight to the Alomari Tech team. They reply by email.</span></div>
+      <button type="button" class="lead-fill" hidden><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l1.8 4.7L18.5 9.5l-4.7 1.8L12 16l-1.8-4.7L5.5 9.5l4.7-1.8z"/><path d="M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8z"/></svg><span>Fill from chat</span></button>
+    </div>
     <div class="lead-grid">
       <input name="fullName" autocomplete="name" maxlength="120" placeholder="Your name" aria-label="Your name">
       <input name="email" type="email" autocomplete="email" inputmode="email" maxlength="254" placeholder="Email" aria-label="Email">
@@ -474,10 +570,49 @@ function leadForm(action) {
       <button class="lead-send" type="submit">${isProject ? "Send request" : "Send message"}</button>
       <p class="lead-error" role="alert" hidden></p>
     </div>`;
-  card.querySelector("textarea").value = action.summary || "";
+  const pickers = {};
   card.querySelectorAll(".pick").forEach((el) => {
     const name = el.dataset.name;
-    picker(el, name === "focus" ? FOCUS : TIMELINE, name === "focus" ? action.focus || "" : "");
+    pickers[name] = picker(el, name === "focus" ? FOCUS : TIMELINE, "");
+  });
+
+  // "Fill from chat": only offered when the visitor has actually typed something in the chat.
+  const fillBtn = card.querySelector(".lead-fill");
+  const typed = messageHistory.some((m) => m.role === "user" && !m.display && m.content.trim().length > 12);
+  if (typed && serverVersion >= 13) fillBtn.hidden = false;
+  fillBtn.addEventListener("click", async () => {
+    const text = fillBtn.querySelector("span");
+    fillBtn.disabled = true;
+    fillBtn.classList.add("is-busy");
+    text.textContent = "Filling";
+    let filled = 0;
+    try {
+      const res = await fetch(`${API_BASE}/fill`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ type: action.type, messages: requestMessages() }),
+      });
+      const data = await res.json().catch(() => ({}));
+      const fields = data.fields || {};
+      const put = (name, value) => {
+        if (!value) return;
+        const el = card.querySelector(`[name="${name}"]:not([type="hidden"])`);
+        if (el && !el.value.trim()) { el.value = value; flash(el); filled += 1; }
+      };
+      put("fullName", fields.fullName);
+      put("email", fields.email);
+      put("company", fields.company);
+      put("summary", fields.summary);
+      ["focus", "timeline"].forEach((k) => {
+        if (fields[k] && pickers[k] && !pickers[k].value()) { pickers[k].set(fields[k]); flash(pickers[k].button); filled += 1; }
+      });
+    } catch { /* falls through to the message below */ }
+    fillBtn.classList.remove("is-busy");
+    if (filled) { text.textContent = "Filled from chat"; fillBtn.classList.add("is-done"); }
+    else {
+      text.textContent = "Nothing to fill yet";
+      setTimeout(() => { text.textContent = "Fill from chat"; fillBtn.disabled = false; }, 2200);
+    }
   });
 
   const err = card.querySelector(".lead-error");
@@ -501,7 +636,7 @@ function leadForm(action) {
       const res = await fetch(`${API_BASE}/lead`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ type: action.type, fullName: v("fullName"), email: v("email"), company: v("company"), focus: v("focus"), timeline: v("timeline"), summary: v("summary"), website: v("website") }),
+        body: JSON.stringify({ messages: requestMessages(), type: action.type, fullName: v("fullName"), email: v("email"), company: v("company"), focus: v("focus"), timeline: v("timeline"), summary: v("summary"), website: v("website") }),
         signal: controller.signal,
       });
       clearTimeout(timer);
@@ -542,7 +677,7 @@ function loadMemory() {
     return parsed.messages
       .filter((m) => m && ["user", "assistant"].includes(m.role) && String(m.content || "").trim())
       .slice(-MAX_STORED_MESSAGES)
-      .map((m) => ({ role: m.role, content: String(m.content).slice(0, 6000), display: m.display, followups: Array.isArray(m.followups) ? m.followups.slice(0, 3) : undefined, action: m.action && typeof m.action === "object" ? m.action : undefined }));
+      .map((m) => ({ role: m.role, content: String(m.content).slice(0, 6000), display: m.display, followups: Array.isArray(m.followups) ? m.followups.slice(0, 3) : undefined, action: m.action && typeof m.action === "object" ? m.action : undefined, ideas: Array.isArray(m.ideas) ? m.ideas.slice(0, 3) : undefined, ideasOpened: !!m.ideasOpened, stories: Array.isArray(m.stories) ? m.stories.slice(0, 3) : undefined }));
   } catch { return []; }
 }
 function resetConversation() {
@@ -589,3 +724,41 @@ async function copyText(text, button) {
   }
   setTimeout(() => { button.textContent = label; }, 1400);
 }
+
+/* ---------- Speak instead of type ----------
+   Only offered where the browser supports speech and the microphone is allowed. */
+(function setupMic() {
+  const Rec = window.SpeechRecognition || window.webkitSpeechRecognition;
+  const mic = document.getElementById("mic-btn");
+  if (!Rec || !mic) return;
+  const embedded = document.documentElement.classList.contains("is-embedded");
+  const allowed = document.featurePolicy?.allowsFeature ? document.featurePolicy.allowsFeature("microphone") : !embedded;
+  if (!allowed) return;
+  mic.hidden = false;
+  let rec = null, base = "";
+  const stop = () => { rec?.stop(); };
+  const reset = () => { rec = null; mic.classList.remove("is-on"); mic.setAttribute("aria-label", "Speak your question"); autoGrow(); };
+  mic.addEventListener("click", () => {
+    if (rec) return stop();
+    const lastUser = [...messageHistory].reverse().find((m) => m.role === "user" && !m.display);
+    const arabic = /[؀-ۿ]/.test(input.value || lastUser?.content || "") || (navigator.language || "").startsWith("ar");
+    rec = new Rec();
+    rec.lang = arabic ? "ar-JO" : (navigator.language || "en-US");
+    rec.interimResults = true;
+    rec.continuous = false;
+    base = input.value.trim() ? `${input.value.trim()} ` : "";
+    rec.onresult = (e) => {
+      let text = "";
+      for (let i = 0; i < e.results.length; i += 1) text += e.results[i][0].transcript;
+      input.value = base + text;
+      autoGrow();
+    };
+    rec.onerror = reset;
+    rec.onend = () => { reset(); if (!isTouch()) input.focus(); };
+    try {
+      rec.start();
+      mic.classList.add("is-on");
+      mic.setAttribute("aria-label", "Stop listening");
+    } catch { reset(); }
+  });
+})();

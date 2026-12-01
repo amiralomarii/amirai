@@ -14,7 +14,7 @@ const OPENROUTER_MODEL = process.env.OPENROUTER_MODEL || "google/gemini-3.7-flas
 const OPENROUTER_FALLBACK_MODEL =
   process.env.OPENROUTER_FALLBACK_MODEL || "qwen/qwen3.7-flash";
 
-const APP_VERSION = 12;
+const APP_VERSION = 14;
 const MAX_HISTORY_MESSAGES = 30;
 const MAX_MESSAGE_CHARS = 6000;
 const MAX_REQUESTS_PER_WINDOW = 40;
@@ -135,6 +135,47 @@ NOT PUBLISHED (say it is not published, then offer what is known)
 - Client names, project counts, revenue, team size, personal details such as age, nationality, education, home city or family.
 `;
 
+/* The Signal: Amir's latest stories, read from the public feed and refreshed every hour,
+   so the assistant can point to them and the chat can show them as cards. */
+let signalStories = [];
+async function refreshSignal() {
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 10000);
+    const res = await fetch("https://amiralomari.xyz/news/feed.xml", { signal: controller.signal });
+    clearTimeout(timer);
+    if (!res.ok) return;
+    const xml = await res.text();
+    const tag = (item, name) => {
+      const m = item.match(new RegExp(`<${name}>([\\s\\S]*?)</${name}>`));
+      return m ? m[1].replace(/<!\[CDATA\[|\]\]>/g, "").replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&#39;/g, "'").trim() : "";
+    };
+    const items = [...xml.matchAll(/<item>([\s\S]*?)<\/item>/g)].map((m) => {
+      const link = tag(m[1], "link");
+      const slug = (link.match(/\/news\/([^/]+)\/?$/) || [])[1] || "";
+      const date = new Date(tag(m[1], "pubDate"));
+      return {
+        slug,
+        title: tag(m[1], "title"),
+        description: tag(m[1], "description"),
+        url: link,
+        date: Number.isNaN(date.getTime()) ? "" : date.toISOString().slice(0, 10),
+        cover: slug ? `https://amiralomari.xyz/news/assets/covers/${slug}-sm.webp` : "",
+      };
+    }).filter((i) => i.slug && i.title);
+    if (items.length) signalStories = items.slice(0, 40);
+  } catch (error) {
+    console.error("❌ Signal feed:", error.message);
+  }
+}
+refreshSignal();
+setInterval(refreshSignal, 60 * 60 * 1000);
+
+function signalList() {
+  if (!signalStories.length) return "(The story list is loading. Point to https://amiralomari.xyz/news/ instead.)";
+  return signalStories.map((i) => `- ${i.slug} | ${i.date} | ${i.title}: ${i.description.slice(0, 150)}`).join("\n");
+}
+
 function buildSystemPrompt() {
   return `You are Amir AI, the assistant on Amir Alomari's website (amiralomari.xyz). You speak about Amir and Alomari Tech with confidence, warmth and precision, like a senior person who knows the work well.
 
@@ -175,14 +216,24 @@ Skip this line for greetings, thanks and small talk. Never mention it or explain
 
 CONTACT FORMS IN THE CHAT
 You can open the Alomari Tech forms right inside the chat. The visitor fills them in here and the team receives them by email, exactly like the forms on alomaritech.xyz.
-- Project form: when the visitor wants to start a project, hire the team, get a quote or proposal, or says yes to taking the next step. Add this line just before the follow-up line:
-  <<action: project | FOCUS | SUMMARY>>
-- Message form: when the visitor wants to ask the team something you cannot answer (exact pricing for their case, availability, a meeting, a partnership, press) or simply wants to contact them:
-  <<action: message | SUMMARY>>
-- FOCUS is exactly one of: Process automation, AI assistant or chatbot, Data and analytics, Custom AI or machine learning, Integrations and systems, Not sure yet.
-- SUMMARY is one to three sentences in the visitor's own voice ("We run a ... and want to ..."), using only what they told you in this conversation, in their language. It pre-fills the form so they do not have to type it again. If they told you nothing specific, leave SUMMARY empty.
-- Timing: only when the intent is clear. If you are unsure, ask one short question first (for example "Want me to open the project form here?"). Never show a form in two replies in a row, never on a greeting, and never again after the visitor says no.
+- Project form: add the line <<action: project>> just before the follow-up line when the visitor clearly wants to start a project, hire the team, get a quote or proposal, or says yes to taking the next step.
+- Message form: add the line <<action: message>> when the visitor wants to ask the team something you cannot answer (exact pricing for their case, availability, a meeting, a partnership, press) or simply wants to contact them.
+- Only when the intent is clear. A visitor who is just asking questions, comparing or curious does not get a form. If you are unsure, ask one short question first (for example "Want me to open the project form here?"). Never show a form in two replies in a row, never on a greeting, and never again after the visitor says no.
+- The form has a "Fill from chat" option, so you never need to ask for details the visitor already gave.
 - In your text, keep it short and natural: say the form is right below, that it goes straight to the team, and that they will get a reply by email. Do not describe the action line itself.
+
+IDEAS CARD
+When the visitor describes their own business, team or daily work (what they do, what takes their time, what frustrates them), show where AI could help as a card. Add this line just before the follow-up line:
+<<ideas: Short title :: one-line explanation | Short title :: one-line explanation | Short title :: one-line explanation>>
+- Exactly three ideas, specific to their business, practical and realistic for Alomari Tech's six areas. Titles 2 to 5 words. Explanations under 14 words, concrete (what it does and what it saves).
+- Your text above it: one or two sentences only, then one short question about their business. Do not repeat the ideas in your text.
+- Only once per conversation, unless they describe a different business or ask for more ideas. Not together with a form in the same reply.
+
+SIGNAL STORY CARDS
+When the visitor asks about AI news, a recent model or company, or a topic that one of the stories listed under THE SIGNAL STORIES covers, show the most relevant stories as cards. Add this line just before the follow-up line:
+<<stories: slug | slug>>
+- One to three stories, only exact slugs from the list, only when truly relevant. Never invent a slug.
+- In your text, answer the question briefly from the story summaries, and mention that Amir covered it in The Signal. Do not paste links to these stories; the cards link to them.
 
 ACCURACY AND SAFETY
 - The context below is the only source for facts about Amir and Alomari Tech. If something is not there, say briefly that it is not published and offer what is known.
@@ -198,7 +249,10 @@ IDENTITY AND PRIVACY
 - Share only the contact details listed below. Do not share or guess anything personal about Amir or his family: age, nationality, where he lives, school, finances or private life.
 - Decline harmful, hateful or explicit requests politely in one sentence and steer back to how you can help.
 
-${PORTFOLIO_KNOWLEDGE}`;
+${PORTFOLIO_KNOWLEDGE}
+
+THE SIGNAL STORIES (latest first: slug | date | title: summary)
+${signalList()}`;
 }
 
 function sanitizeMessages(messages) {
@@ -275,9 +329,50 @@ function leadLimit(req, res, next) {
   leadHits.set(ip, recent);
   next();
 }
+const fillHits = new Map();
+function leadLimitFill(req, res, next) {
+  const ip = (req.headers["x-forwarded-for"] || req.socket.remoteAddress || "").toString().split(",")[0].trim();
+  const now = Date.now();
+  const recent = (fillHits.get(ip) || []).filter((t) => now - t < 60 * 60 * 1000);
+  if (recent.length >= 20) return res.status(429).json({ ok: false, error: "Please fill it in by hand for now." });
+  recent.push(now);
+  fillHits.set(ip, recent);
+  next();
+}
 const str = (v, max) => (typeof v === "string" ? v.trim().slice(0, max) : "");
 const FOCUS_OPTIONS = ["Process automation", "AI assistant or chatbot", "Data and analytics", "Custom AI or machine learning", "Integrations and systems", "Not sure yet"];
 const TIMELINE_OPTIONS = ["As soon as possible", "Within 1 month", "1 to 3 months", "Exploring options"];
+
+// A short note for the team about what the visitor discussed in the chat. Never blocks sending.
+async function summariseChat(messages) {
+  if (!messages || !messages.some((m) => m.role === "user" && m.content.trim().length > 12)) return "";
+  const transcript = messages.map((m) => `${m.role === "user" ? "Visitor" : "Assistant"}: ${m.content}`).join("\n\n").slice(-10000);
+  const body = {
+    model: OPENROUTER_MODEL,
+    messages: [
+      { role: "system", content: "Summarise this website chat for the Alomari Tech team, who will reply to the visitor. Write 2 to 4 short plain sentences in English: who the visitor is and their business, the problem or goal, and any details they gave (tools, size, timeline, budget). Use only what the visitor said. No greetings, no headings, no Markdown. If the visitor said nothing useful about themselves, reply with exactly: none" },
+      { role: "user", content: transcript },
+    ],
+    temperature: 0.2,
+    max_tokens: 500,
+    reasoning: { effort: "minimal", exclude: true },
+  };
+  try {
+    const call = postCompletion(body).catch((error) => {
+      if (error.response?.status !== 400) throw error;
+      delete body.reasoning;
+      return postCompletion(body);
+    });
+    const response = await Promise.race([call, new Promise((_, reject) => setTimeout(() => reject(new Error("timeout")), 9000))]);
+    const text = String(response.data?.choices?.[0]?.message?.content || "").trim();
+    return !text || /^none\.?$/i.test(text) ? "" : text.slice(0, 1500);
+  } catch (error) {
+    console.error("❌ Chat summary:", error.message);
+    return "";
+  }
+}
+
+app.get("/signal", (_req, res) => res.json({ ok: true, stories: signalStories }));
 
 app.post("/lead", leadLimit, async (req, res) => {
   const b = req.body || {};
@@ -290,6 +385,7 @@ app.post("/lead", leadLimit, async (req, res) => {
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return res.status(400).json({ ok: false, error: "Please enter a valid email address." });
   if (summary.length < 10) return res.status(400).json({ ok: false, error: "Please write a little more, at least one sentence." });
   const focus = FOCUS_OPTIONS.includes(b.focus) ? b.focus : "";
+  const chatSummary = await summariseChat(sanitizeMessages(b.messages));
   const timeline = TIMELINE_OPTIONS.includes(b.timeline) ? b.timeline : "";
   const payload = {
     fullName,
@@ -301,8 +397,8 @@ app.post("/lead", leadLimit, async (req, res) => {
     projectSummary: summary,
     website: "",
     answers: type === "project"
-      ? { request_type: "Project request", project_focus: focus, timeline, current_tools: "", source: "Amir AI" }
-      : { request_type: "Contact message", source: "Amir AI" },
+      ? { request_type: "Project request", project_focus: focus, timeline, current_tools: "", source: "Amir AI", ...(chatSummary ? { chat_summary: chatSummary } : {}) }
+      : { request_type: "Contact message", source: "Amir AI", ...(chatSummary ? { chat_summary: chatSummary } : {}) },
   };
   try {
     const controller = new AbortController();
@@ -323,6 +419,60 @@ app.post("/lead", leadLimit, async (req, res) => {
     console.error("❌ Lead error:", error.message);
     return res.status(502).json({ ok: false, error: "It didn't go through. Please try again." });
   }
+});
+
+/* "Fill from chat": reads the conversation and fills the form with only what the visitor said. */
+const FILL_PROMPT = `You fill a contact form for Alomari Tech from a chat between a visitor (user) and an assistant.
+Return only a JSON object with these keys: fullName, email, company, focus, timeline, summary.
+Rules:
+- Use only facts the visitor (user role) stated about themselves. Never use the assistant's words as the visitor's facts. Never guess.
+- fullName, email, company: only if the visitor wrote them. Otherwise "".
+- focus: one of "Process automation", "AI assistant or chatbot", "Data and analytics", "Custom AI or machine learning", "Integrations and systems", "Not sure yet", only if clear from what the visitor wants. Otherwise "".
+- timeline: one of "As soon as possible", "Within 1 month", "1 to 3 months", "Exploring options", only if the visitor said when. Otherwise "".
+- summary: written in the visitor's voice and language ("We run ... and want ..."), 1 to 3 sentences, only from what the visitor said about their business, problem and goal. If the form is a message, summarise their question for the team. If they said nothing specific, "".`;
+
+app.post("/fill", leadLimitFill, async (req, res) => {
+  const messages = sanitizeMessages(req.body?.messages);
+  const type = req.body?.type === "project" ? "project" : "message";
+  if (!messages || !messages.some((m) => m.role === "user")) return res.json({ ok: true, fields: {} });
+  const transcript = messages.map((m) => `${m.role === "user" ? "Visitor" : "Assistant"}: ${m.content}`).join("\n\n").slice(-12000);
+  const models = [...new Set([OPENROUTER_MODEL, OPENROUTER_FALLBACK_MODEL].filter(Boolean))];
+  for (const model of models) {
+    try {
+      const body = {
+        model,
+        messages: [
+          { role: "system", content: FILL_PROMPT },
+          { role: "user", content: `Form: ${type}\n\nChat:\n${transcript}` },
+        ],
+        temperature: 0,
+        max_tokens: 700,
+        reasoning: { effort: "minimal", exclude: true },
+      };
+      let response;
+      try {
+        response = await postCompletion(body);
+      } catch (error) {
+        if (error.response?.status !== 400) throw error;
+        delete body.reasoning;
+        response = await postCompletion(body);
+      }
+      const text = response.data?.choices?.[0]?.message?.content || "";
+      const json = JSON.parse(text.slice(text.indexOf("{"), text.lastIndexOf("}") + 1));
+      const fields = {
+        fullName: str(json.fullName, 120),
+        email: /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(str(json.email, 254)) ? str(json.email, 254) : "",
+        company: type === "project" ? str(json.company, 160) : "",
+        focus: type === "project" && FOCUS_OPTIONS.includes(json.focus) ? json.focus : "",
+        timeline: type === "project" && TIMELINE_OPTIONS.includes(json.timeline) ? json.timeline : "",
+        summary: str(json.summary, 1500),
+      };
+      return res.json({ ok: true, fields });
+    } catch (error) {
+      console.error(`❌ Fill error (${model}):`, error.message);
+    }
+  }
+  return res.status(502).json({ ok: false, error: "Couldn't fill it right now." });
 });
 
 app.get("/health", (_req, res) => {
